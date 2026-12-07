@@ -1,0 +1,434 @@
+#!/usr/bin/env python3
+"""
+zxvideo.py - video -> 1-bit dithered 256x192 -> ZX Spectrum RS232 stream
+
+  encode   video.mp4 out.zxv [--fps 6 --baud 9600 ...]   convert (offline)
+  preview  out.zxv preview.mp4                           decode the stream like the
+                                                         Spectrum would, render to mp4
+  play     out.zxv --out /tmp/zx_rx                      stream to a FIFO (Fuse) ...
+  play     out.zxv --serial /dev/ttyUSB0 --baud 9600     ... or a real serial port
+  test     test.zxv                                      test-pattern stream (timing check)
+
+Needs: python3, numpy, ffmpeg in PATH.   (pyserial only for --serial)
+
+---------------------------------------------------------------------------------
+Why it works this way
+  * Line speed is ~960 bytes/s at 9600 baud, a raw 1-bit frame is 6144 bytes, so every
+    frame is a *delta* against what the Spectrum currently shows (the host keeps a
+    mirror of the Spectrum screen).
+  * Per frame the encoder has a byte budget (baud/10/fps).  It ranks changed 8-pixel
+    cells by error (bits wrong, plus an ageing term so nothing starves), takes as
+    many as fit in the budget and packs them in screen-memory order.
+  * The stream is continuous: every frame is padded to exactly `budget` bytes with
+    0xFF (= end-of-frame token), so playback time is set by the baud rate alone. No
+    timers, no handshaking.
+  * Ordered (Bayer) dithering + hysteresis keeps static areas bit-identical from
+    frame to frame, which is what makes delta coding pay off.
+
+Token format (shared with player.asm):
+  00..7F        skip s cells, then 1 literal byte                     2 bytes
+  80..BF        run: n=(t&3F)+1 literal bytes follow                  1+n
+  C0..DF        fill: n=(t&1F)+2 cells all set to the next byte       2
+  E0..FE        skip ((t&1F)<<8 | next) cells, then 1 literal         3
+  FF            end of frame (pointer := 0)                           1
+Cell offset = byte offset into the ZX bitmap (0..6143), bit=1 -> INK (black).
+"""
+import argparse, os, struct, subprocess, sys, time
+import numpy as np
+
+W, H = 256, 192
+CELLS = 6144
+MAGIC = b"ZXV1"
+HDR = struct.Struct("<4sIHHII")   # magic, baud, fps*100, frame_bytes, nframes, key_len
+
+# ---- ZX screen layout --------------------------------------------------------
+_y = np.arange(H)[:, None]
+_x = np.arange(32)[None, :]
+OFF = (((_y & 0xC0) << 5) | ((_y & 7) << 8) | ((_y & 0x38) << 2) | _x).astype(np.int32)
+POP = np.array([bin(i).count("1") for i in range(256)], dtype=np.int16)
+
+
+def pack_screen(ink):
+    """ink: bool array HxW (True = black pixel) -> 6144 bytes in ZX memory order."""
+    scr = np.zeros(CELLS, np.uint8)
+    scr[OFF] = np.packbits(ink, axis=1)
+    return scr
+
+
+def unpack_screen(scr):
+    return np.unpackbits(scr[OFF], axis=1).astype(bool)   # HxW, True = ink
+
+
+# ---- dithering ---------------------------------------------------------------
+def _bayer(n):
+    m = np.array([[0]])
+    while m.shape[0] < n:
+        m = np.block([[4 * m, 4 * m + 2], [4 * m + 3, 4 * m + 1]])
+    return m
+
+
+def bayer_thresholds(n):
+    m = _bayer(n)
+    t = (m + 0.5) / (n * n) * 255.0
+    return np.tile(t, (H // n, W // n))
+
+
+def dither_fs(g):
+    """Floyd-Steinberg (slow, pure python). Returns bool 'lit' array."""
+    h, w = g.shape
+    buf = g.astype(np.float64).tolist()
+    out = np.zeros((h, w), bool)
+    for y in range(h):
+        row, nxt = buf[y], buf[y + 1] if y + 1 < h else None
+        for x in range(w):
+            old = row[x]
+            new = 255.0 if old >= 128 else 0.0
+            out[y, x] = new > 0
+            e = old - new
+            if x + 1 < w: row[x + 1] += e * 7 / 16
+            if nxt is not None:
+                if x > 0: nxt[x - 1] += e * 3 / 16
+                nxt[x] += e * 5 / 16
+                if x + 1 < w: nxt[x + 1] += e * 1 / 16
+    return out
+
+
+class Ditherer:
+    def __init__(self, mode, hysteresis):
+        self.mode, self.h, self.prev = mode, hysteresis, None
+        self.thr = {"bayer8": bayer_thresholds(8), "bayer4": bayer_thresholds(4)}.get(mode)
+
+    def __call__(self, g):
+        if self.mode == "fs":
+            return dither_fs(g)
+        if self.mode == "threshold":
+            return g > 127.5
+        if self.prev is None or self.h <= 0:
+            lit = g > self.thr
+        else:   # hysteresis: only flip a pixel when it is clearly past the threshold
+            lit = np.where(self.prev, g > self.thr - self.h, g > self.thr + self.h)
+        self.prev = lit
+        return lit
+
+
+# ---- stream encoder / decoder ------------------------------------------------
+def encode_cells(offs, vals, max_fill):
+    """offs sorted ascending (python ints), vals python ints -> token bytes (no EOF)."""
+    out = bytearray()
+    ptr, n, i = 0, len(offs), 0
+    can_fill = max_fill >= 3
+    while i < n:
+        j = i + 1
+        while j < n and offs[j] == offs[j - 1] + 1:
+            j += 1                                   # contiguous segment [i, j)
+        gap = offs[i] - ptr
+        if gap < 128:
+            out += bytes((gap, vals[i]))
+        else:
+            out += bytes((0xE0 | (gap >> 8), gap & 255, vals[i]))
+        k = i + 1
+        while k < j:
+            r = 1
+            if can_fill:
+                v = vals[k]
+                while k + r < j and vals[k + r] == v and r < max_fill:
+                    r += 1
+            if r >= 3:
+                out += bytes((0xC0 | (r - 2), vals[k]))
+                k += r
+            else:
+                s = k
+                while k < j and k - s < 64:
+                    if can_fill and k + 2 < j and vals[k] == vals[k + 1] == vals[k + 2] and k > s:
+                        break
+                    k += 1
+                out.append(0x80 | (k - s - 1))
+                out += bytes(vals[s:k])
+        ptr = offs[j - 1] + 1
+        i = j
+    return bytes(out)
+
+
+def decode_stream(data, scr, ptr=0):
+    """Same semantics as player.asm. Mutates scr (uint8[6144]); returns bytes consumed
+    state (ptr). Unterminated trailing tokens are ignored."""
+    i, n = 0, len(data)
+
+    def put(v):
+        nonlocal ptr
+        if 0 <= ptr < CELLS:
+            scr[ptr] = v
+        ptr += 1
+
+    while i < n:
+        t = data[i]; i += 1
+        if t < 0x80:
+            if i >= n: break
+            ptr += t; put(data[i]); i += 1
+        elif t < 0xC0:
+            c = (t & 0x3F) + 1
+            for _ in range(c):
+                if i >= n: return ptr
+                put(data[i]); i += 1
+        elif t < 0xE0:
+            if i >= n: break
+            c = (t & 0x1F) + 2
+            v = data[i]; i += 1
+            for _ in range(c): put(v)
+        elif t < 0xFF:
+            if i + 1 >= n: break
+            ptr += ((t & 0x1F) << 8) | data[i]; put(data[i + 1]); i += 2
+        else:
+            ptr = 0
+    return ptr
+
+
+class Encoder:
+    def __init__(self, budget, max_fill=8, refresh=4):
+        self.budget, self.max_fill, self.refresh = budget, max_fill, refresh
+        self.mirror = np.zeros(CELLS, np.uint8)          # what the Spectrum shows
+        self.age = np.zeros(CELLS, np.int32)
+        self.rpos = 0
+
+    def _enc(self, sel, target):
+        return encode_cells(sel.tolist(), target[sel].tolist(), self.max_fill)
+
+    def frame(self, target, budget=None, pad=True):
+        budget = budget or self.budget
+        diff = self.mirror ^ target
+        err = POP[diff]
+        cand = np.flatnonzero(err)
+        forced = np.array([], dtype=np.int64)
+        if self.refresh and budget > 40:
+            forced = (self.rpos + np.arange(self.refresh)) % CELLS
+            if forced[0] > forced[-1]:                   # don't wrap inside one frame
+                forced = np.arange(0, self.refresh)
+            self.rpos = int(forced[-1]) + 1
+        pri = err[cand].astype(np.int64) * 64 + np.minimum(self.age[cand], 63)
+        order = cand[np.argsort(-pri, kind="stable")]
+
+        def build(k):
+            sel = np.union1d(order[:k], forced).astype(np.int64)
+            return sel, (self._enc(sel, target) if len(sel) else b"")
+
+        if budget >= 10**6:                              # unlimited (keyframe/test)
+            sel, payload = build(len(order))
+        else:
+            lo, hi = 0, min(len(order), budget)          # largest k with size <= budget-1
+            while lo < hi:
+                mid = (lo + hi + 1) // 2
+                if len(build(mid)[1]) <= budget - 1: lo = mid
+                else: hi = mid - 1
+            sel, payload = build(lo)
+        self.age[cand] += 1
+        self.age[sel] = 0
+        self.mirror[sel] = target[sel]
+        out = payload + b"\xff"
+        if pad and budget < 10**6:
+            out += b"\xff" * (budget - len(out))
+        return out
+
+
+# ---- video input -------------------------------------------------------------
+def ffmpeg_frames(path, fps, fit, start, duration, vf_extra):
+    if fit == "letterbox":
+        vf = (f"fps={fps},scale={W}:{H}:force_original_aspect_ratio=decrease:flags=lanczos,"
+              f"pad={W}:{H}:(ow-iw)/2:(oh-ih)/2:black")
+    elif fit == "crop":
+        vf = f"fps={fps},scale={W}:{H}:force_original_aspect_ratio=increase:flags=lanczos,crop={W}:{H}"
+    else:
+        vf = f"fps={fps},scale={W}:{H}:flags=lanczos"
+    if vf_extra:
+        vf += "," + vf_extra
+    cmd = ["ffmpeg", "-v", "error"]
+    if start: cmd += ["-ss", str(start)]
+    cmd += ["-i", path]
+    if duration: cmd += ["-t", str(duration)]
+    cmd += ["-vf", vf + ",format=gray", "-f", "rawvideo", "-pix_fmt", "gray", "-"]
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE)
+    n = W * H
+    while True:
+        buf = p.stdout.read(n)
+        if len(buf) < n: break
+        yield np.frombuffer(buf, np.uint8).reshape(H, W)
+    p.wait()
+
+
+def synthetic_frames(fps, seconds=6):
+    """No-video demo: bouncing disc over a gradient."""
+    yy, xx = np.mgrid[0:H, 0:W]
+    for f in range(int(fps * seconds)):
+        t = f / fps
+        cx = W / 2 + 80 * np.sin(t * 2.0); cy = H / 2 + 50 * np.cos(t * 1.3)
+        bg = 40 + 120 * xx / W
+        disc = (xx - cx) ** 2 + (yy - cy) ** 2 < 35 ** 2
+        yield np.where(disc, 235, bg).astype(np.uint8)
+
+
+# ---- commands ----------------------------------------------------------------
+def cmd_encode(a):
+    budget = int(a.baud / 10 * a.util / a.fps)
+    max_fill = a.max_fill or (8 if a.baud <= 9600 else 3)
+    enc = Encoder(budget, max_fill, a.refresh)
+    dith = Ditherer(a.dither, a.hysteresis)
+    src = (synthetic_frames(a.fps) if a.input == "synthetic"
+           else ffmpeg_frames(a.input, a.fps, a.fit, a.start, a.duration, a.vf))
+    chunks, key_len, n = [], 0, 0
+    t0 = time.time()
+    for g in src:
+        g = g.astype(np.float32)
+        g = np.clip((g - 128) * a.contrast + 128 + a.brightness, 0, 255)
+        lit = dith(g)
+        if a.invert: lit = ~lit
+        target = pack_screen(~lit)                   # bright -> paper (0), dark -> ink (1)
+        if n == 0 and a.keyframe:
+            blob = enc.frame(target, budget=10**6)
+            key_len = len(blob)
+        else:
+            blob = enc.frame(target)
+        chunks.append(blob)
+        n += 1
+        if n % 25 == 0:
+            print(f"\r{n} frames  {sum(map(len, chunks)) / 1024:.0f} KiB", end="", file=sys.stderr)
+    nf = n - (1 if key_len else 0)
+    with open(a.output, "wb") as f:
+        f.write(HDR.pack(MAGIC, a.baud, int(a.fps * 100), budget, nf, key_len))
+        for c in chunks: f.write(c)
+    total = sum(map(len, chunks))
+    print(f"\n{n} frames, budget {budget} B/frame, keyframe {key_len} B, total {total} B "
+          f"= {total * 10 / a.baud:.1f} s on the wire at {a.baud} baud "
+          f"({time.time() - t0:.1f}s to encode)", file=sys.stderr)
+
+
+def stuff(data):
+    """Transport escaping for the Fuse/ROM channel build: 00 -> 01 80, 01 -> 01 81
+    (Fuse treats 0x00 on its RS232 FIFO as an escape byte)."""
+    out = bytearray()
+    for b in data:
+        if b < 2: out += bytes((1, 0x80 | b))
+        else: out.append(b)
+    return bytes(out)
+
+
+def read_zxv(path):
+    raw = open(path, "rb").read()
+    magic, baud, fps100, fb, nf, kl = HDR.unpack_from(raw)
+    assert magic == MAGIC, "not a .zxv file"
+    return baud, fps100 / 100, fb, nf, kl, raw[HDR.size:]
+
+
+def cmd_preview(a):
+    baud, fps, fb, nf, kl, data = read_zxv(a.input)
+    scr, ptr, pos = np.zeros(CELLS, np.uint8), 0, 0
+    cmd = ["ffmpeg", "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "gray", "-s", f"{W}x{H}",
+           "-r", str(fps), "-i", "-", "-vf", f"scale={W * a.zoom}:{H * a.zoom}:flags=neighbor",
+           "-pix_fmt", "yuv420p", a.output]
+    p = subprocess.Popen(cmd, stdin=subprocess.PIPE)
+    sizes = ([kl] if kl else []) + [fb] * nf
+    for s in sizes:
+        ptr = decode_stream(data[pos:pos + s], scr, ptr); pos += s
+        img = np.where(unpack_screen(scr), 0, 255).astype(np.uint8)
+        p.stdin.write(img.tobytes())
+    p.stdin.close(); p.wait()
+    print(f"wrote {a.output}", file=sys.stderr)
+
+
+def cmd_test(a):
+    """Frames that exercise every token type; compare on screen with the picture."""
+    enc = Encoder(10**6, max_fill=8, refresh=0)
+    rows = np.arange(H)[:, None] * np.ones((1, 32), int)
+    cols = np.arange(32)[None, :] * np.ones((H, 1), int)
+    pats = [
+        np.where(rows % 2, 0xAA, 0x55),                       # 1-pixel checkerboard
+        np.where((rows // 8) % 2, 0xFF, 0x00),                # horizontal bands (fills)
+        (cols * 8 + rows) % 256,                              # every byte value (literals)
+        np.where(cols % 2, 0xF0, 0x0F),                       # vertical bars
+        np.zeros((H, 32), int),
+    ]
+    out = b""
+    for p in pats:
+        tgt = np.zeros(CELLS, np.uint8); tgt[OFF] = p.astype(np.uint8)
+        out += enc.frame(tgt, budget=10**6)
+    with open(a.output, "wb") as f:
+        f.write(HDR.pack(MAGIC, 9600, 100, 0, 0, len(out)) + out)
+    print(f"{a.output}: {len(out)} bytes ({len(out) * 10 / 9600:.1f} s at 9600 baud)", file=sys.stderr)
+
+
+def cmd_play(a):
+    baud, fps, fb, nf, kl, data = read_zxv(a.input)
+    input("Press any key on the Spectrum (player banner), THEN press ENTER here to start streaming: ")
+    if a.serial:
+        import serial
+        port = serial.Serial(a.serial, a.baud or baud, bytesize=8, parity="N", stopbits=1,
+                             rtscts=False)
+        write = port.write
+    else:
+        if not os.path.exists(a.out):
+            os.mkfifo(a.out)
+        fd = os.open(a.out, os.O_WRONLY)       # opened late, once the Spectrum is ready
+        write = lambda b: os.write(fd, b)
+    if a.stuff if a.stuff is not None else not a.serial:   # default: on for FIFO/Fuse, off for serial
+        data = stuff(data)
+    chunk, pos, t0 = 128, 0, time.time()
+    while pos < len(data):
+        b = data[pos:pos + chunk]
+        while b:
+            n = write(b) or 0
+            b = b[n:] if isinstance(n, int) and n < len(b) else b""
+        pos += chunk
+        if a.pace:                                  # optional real-time pacing
+            delay = t0 + pos * 10 / (a.baud or baud) - time.time()
+            if delay > 0: time.sleep(delay)
+    print("done", file=sys.stderr)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sp = ap.add_subparsers(dest="cmd", required=True)
+
+    e = sp.add_parser("encode", help="video -> .zxv")
+    e.add_argument("input", help="video file, or 'synthetic' for a demo")
+    e.add_argument("output")
+    e.add_argument("--fps", type=float, default=6.0)
+    e.add_argument("--baud", type=int, default=9600, choices=(9600, 19200))
+    e.add_argument("--util", type=float, default=1.0, help="fraction of the line bandwidth to use")
+    e.add_argument("--dither", default="bayer8", choices=("bayer8", "bayer4", "threshold", "fs"))
+    e.add_argument("--hysteresis", type=float, default=24.0,
+                   help="bayer only: grey-level margin before a pixel may flip (0 = off)")
+    e.add_argument("--contrast", type=float, default=1.0)
+    e.add_argument("--brightness", type=float, default=0.0)
+    e.add_argument("--invert", action="store_true")
+    e.add_argument("--fit", default="letterbox", choices=("letterbox", "crop", "stretch"))
+    e.add_argument("--start", type=float, default=0)
+    e.add_argument("--duration", type=float, default=0)
+    e.add_argument("--vf", default="", help="extra ffmpeg filters, e.g. 'eq=gamma=1.4'")
+    e.add_argument("--max-fill", type=int, default=0, help="longest fill token (default 8 @9600, 3 @19200)")
+    e.add_argument("--refresh", type=int, default=4, help="cells re-sent per frame regardless of change")
+    e.add_argument("--no-keyframe", dest="keyframe", action="store_false",
+                   help="don't send the first frame in full (picture builds up progressively)")
+    e.set_defaults(fn=cmd_encode)
+
+    v = sp.add_parser("preview", help="decode .zxv to an mp4")
+    v.add_argument("input"); v.add_argument("output")
+    v.add_argument("--zoom", type=int, default=3)
+    v.set_defaults(fn=cmd_preview)
+
+    t = sp.add_parser("test", help="write a test-pattern stream")
+    t.add_argument("output"); t.set_defaults(fn=cmd_test)
+
+    p = sp.add_parser("play", help="stream .zxv to Fuse (FIFO) or a serial port")
+    p.add_argument("input")
+    p.add_argument("--out", default="/tmp/zx_rx", help="FIFO path for fuse --rs232-rx")
+    p.add_argument("--serial", help="real serial device instead of a FIFO")
+    p.add_argument("--baud", type=int, default=0)
+    p.add_argument("--pace", action="store_true", help="throttle writes to the line rate")
+    p.add_argument("--stuff", action=argparse.BooleanOptionalAction, default=None,
+                   help="escape 00/01 bytes (needed for the Fuse/ROM-channel build; default on for FIFO)")
+    p.set_defaults(fn=cmd_play)
+
+    a = ap.parse_args()
+    a.fn(a)
+
+
+if __name__ == "__main__":
+    main()
