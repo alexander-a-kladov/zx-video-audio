@@ -123,6 +123,44 @@ def cmd_preview(a):
     print(f"wrote {a.output} ({len(y) / fs:.1f} s at {fs:.0f} Hz)", file=sys.stderr)
 
 
+# ---- embedded Z80 players (assembled from audioplayer.asm; the file next to the script wins if present)
+_PLAYERS = {
+    "tape": (
+        "7XMNgdkiD4HZMfCDza8NPgLNARYREoEatygE1xMY+M0Dga/b/uYf/h8o980DgfM6BIQyZoAyc4AygIAyjYAymoAyp4AytIDW"
+        "AjLBgDoFhFc6BoQyEYEhEIROIwYAywGf5hCy0/4eAB0g/csBn+YQstP+HgAdIP3LAZ/mELLT/h4AHSD9ywGf5hCy0/4eAB0g"
+        "/csBn+YQstP+HgAdIP3LAZ/mELLT/h4AHSD9ywGf5hCy0/4eAB0g/csBn+YQstP+HgAdIP35TiMQkzoRgT0yEYEoCa/b/uYf"
+        "/h8ogTHwg6/T/s0DgT5/2/4f0i6APvvb/h848dkqD4HZ7XsNgT4H0/77ya/b/uYf/h8g98kAAAAAABYBAVpYIEJFRVBFUiBB"
+        "VURJTyBQTEFZRVIWBAFQcmVzcyBhbnkga2V5IHRvIHBsYXkWCwFBbnkga2V5IHN0b3BzIHBsYXliYWNrLhYMAVRoZW4gU1BB"
+        "Q0UgPSBhZ2FpbiwgUSA9IHF1aXQA"
+    ),
+    "tape_scr": (
+        "7XPugNki8IDZMfCDzeSA8zoEhDJHgDJUgDJhgDJugDJ7gDKIgDKVgNYCMqKAOgWEVzoGhDLygCEQhE4jBgDLAZ/mELLT/h4A"
+        "HSD9ywGf5hCy0/4eAB0g/csBn+YQstP+HgAdIP3LAZ/mELLT/h4AHSD9ywGf5hCy0/4eAB0g/csBn+YQstP+HgAdIP3LAZ/m"
+        "ELLT/h4AHSD9ywGf5hCy0/4eAB0g/flOIxCTOvKAPTLygCgJr9v+5h/+HyiBMfCDr9P+zeSAPn/b/h/SD4A++9v+Hzjx2Srw"
+        "gNnte+6APgfT/vvJr9v+5h/+HyD3yQAAAAAAFgEBWlggQkVFUEVSIEFVRElPIFBMQVlFUhYEAVByZXNzIGFueSBrZXkgdG8g"
+        "cGxheRYLAUFueSBrZXkgc3RvcHMgcGxheWJhY2suFgwBVGhlbiBTUEFDRSA9IGFnYWluLCBRID0gcXVpdAA="
+    ),
+    "serial": (
+        "7XNdgdkiX4HZMfCDza8NPgLNARYRYoEatygE1xMY+M0Lga/b/uYf/h8o9z4EzQEWzRWBzQuB8zoEhDJugDJ7gDKIgDKVgDKi"
+        "gDKvgDK8gNYCMsmAOgWEVzoGhDJhgSEQhE4jBgDLAZ/mELLT/h4AHSD9ywGf5hCy0/4eAB0g/csBn+YQstP+HgAdIP3LAZ/m"
+        "ELLT/h4AHSD9ywGf5hCy0/4eAB0g/csBn+YQstP+HgAdIP3LAZ/mELLT/h4AHSD9ywGf5hCy0/4eAB0g/flOIxCTOmGBPTJh"
+        "gSgJr9v+5h/+HyiBMfCDr9P+zQuBPn/b/h/SNoA++9v+Hzjx2Spfgdnte12BPgfT/vvJr9v+5h/+HyD3ySEAhAEQAM0kgToG"
+        "hEcOAM07gXcjfbcgBXzmB9P+C3ixIO2v0/7JxdXlzU6B/gEgBc1OgdaA4dHByc3mFfPYPvvb/h849MP8gAAAAAAAFgEBWlgg"
+        "QkVFUEVSIEFVRElPIFBMQVlFUhYEATEuIFByZXNzIGFueSBrZXkgSEVSRRYGATIuIFN0YXJ0IHRoZSBzZW5kZXIgb24gdGhl"
+        "IGhvc3QWCAEoYm9yZGVyIHN0cmlwZXMgPSBkb3dubG9hZGluZykWCwFBbnkga2V5IHN0b3BzIHBsYXliYWNrLhYMAVRoZW4g"
+        "U1BBQ0UgPSBhZ2FpbiwgUSA9IHF1aXQA"
+    ),
+}
+
+
+def player_bin(name):
+    import base64
+    f = os.path.join(HERE, f"audio_player_{name}.bin")
+    if os.path.exists(f):
+        return open(f, "rb").read()
+    return base64.b64decode("".join(_PLAYERS[name]))
+
+
 # ---- tape ------------------------------------------------------------------------------
 def _block(flag, data):
     p = bytes([flag]) + data
@@ -139,19 +177,37 @@ def _line(no, body):
     return struct.pack(">H", no) + struct.pack("<H", len(body)) + body
 
 
+def load_scr(path):
+    d = open(path, "rb").read()
+    if len(d) == 6144: d += bytes([0x38]) * 768           # bitmap only: black ink on white paper
+    if len(d) != 6912: sys.exit(f"{path}: a .scr file must be 6912 bytes (or 6144 bitmap-only), got {len(d)}")
+    return d
+
+
 def cmd_tap(a):
     n, border, pages, rate, dur, stream, raw = read_zxa(a.input)
-    player = open(os.path.join(HERE, "audio_player_tape.bin"), "rb").read()
-    prog = (_line(10, b"\xfd" + _num(32767)) +                       # CLEAR 32767
-            _line(20, b"\xef\x22\x22\xaf") +                         # LOAD ""CODE   (player)
-            _line(30, b"\xef\x22\x22\xaf") +                         # LOAD ""CODE   (audio)
-            _line(40, b"\xf9\xc0" + _num(32768)))                    # RANDOMIZE USR 32768
+    scr = load_scr(a.scr) if a.scr else None
+    player = player_bin("tape_scr" if scr else "tape")
     audio = raw[:16 + pages * 256]
-    tap = (_header(0, "zxaudio", len(prog), 10, len(prog)) + _block(0xFF, prog) +
-           _header(3, "player", len(player), 0x8000, 0x8000) + _block(0xFF, player) +
-           _header(3, "audio", len(audio), 0x8400, 0x8000) + _block(0xFF, audio))
+    load = b"\xef\x22\x22\xaf"                                  # LOAD ""CODE
+    scrload = b"\xef\x22\x22\xaa"                               # LOAD ""SCREEN$
+    blocks = [(player, "player", 0x8000), (audio, "audio", 0x8400)]
+    prog_lines = [b"\xfd" + _num(32767)]                          # CLEAR 32767
+    if scr is None:
+        prog_lines += [load, load]
+    elif a.scr_first:    # picture visible while loading; the loader's "Bytes:" text overprints its bottom rows
+        prog_lines += [scrload, load, load]
+        blocks = [(scr, "picture", 0x4000)] + blocks
+    else:                # default: picture last, so nothing can overprint it
+        prog_lines += [load, load, scrload]
+        blocks = blocks + [(scr, "picture", 0x4000)]
+    prog_lines.append(b"\xf9\xc0" + _num(32768))                 # RANDOMIZE USR 32768
+    prog = b"".join(_line(10 * (i + 1), l) for i, l in enumerate(prog_lines))
+    tap = _header(0, "zxaudio", len(prog), 10, len(prog)) + _block(0xFF, prog)
+    for data, name, addr in blocks:
+        tap += _header(3, name, len(data), addr, 0x8000) + _block(0xFF, data)
     open(a.output, "wb").write(tap)
-    print(f"{a.output}: {len(tap)} bytes", file=sys.stderr)
+    print(f"{a.output}: {len(tap)} bytes" + (" (with screen picture)" if scr else ""), file=sys.stderr)
 
 
 def cmd_send(a):
@@ -190,7 +246,13 @@ def main():
     e.add_argument("--border", type=int, default=0, help="border colour while playing (0-7)")
     e.set_defaults(fn=cmd_encode)
     p = sp.add_parser("preview"); p.add_argument("input"); p.add_argument("output"); p.set_defaults(fn=cmd_preview)
-    t = sp.add_parser("tap"); t.add_argument("input"); t.add_argument("output"); t.set_defaults(fn=cmd_tap)
+    t = sp.add_parser("tap"); t.add_argument("input"); t.add_argument("output")
+    t.add_argument("--scr", help="native ZX .scr picture (6912 B) shown while playing; it lives in screen RAM, "
+                   "so it costs the song no memory. No help text is shown in this mode, playback starts after loading")
+    t.add_argument("--scr-first", action="store_true",
+                   help="load the picture first (visible while the tape loads; the loader's 'Bytes:' messages "
+                        "will then print over its bottom two rows)")
+    t.set_defaults(fn=cmd_tap)
     s = sp.add_parser("send"); s.add_argument("input"); s.add_argument("--out", default="/tmp/zx_rx"); s.set_defaults(fn=cmd_send)
     i = sp.add_parser("info"); i.add_argument("input"); i.set_defaults(fn=cmd_info)
     a = ap.parse_args(); a.fn(a)
