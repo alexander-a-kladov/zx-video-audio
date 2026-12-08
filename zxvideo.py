@@ -267,7 +267,10 @@ def synthetic_frames(fps, seconds=6):
 
 # ---- commands ----------------------------------------------------------------
 def cmd_encode(a):
-    budget = int(a.baud / 10 * a.util / a.fps)
+    if a.fuse:                       # ROM-channel build: no timing windows, so long fills are fine
+        a.max_fill = a.max_fill or 33
+    bps = a.bps or a.baud / 10       # bytes/s the link really delivers (measure it, see README)
+    budget = int(bps * a.util / a.fps)
     max_fill = a.max_fill or (8 if a.baud <= 9600 else 3)
     enc = Encoder(budget, max_fill, a.refresh)
     dith = Ditherer(a.dither, a.hysteresis)
@@ -391,6 +394,9 @@ def main():
     e.add_argument("output")
     e.add_argument("--fps", type=float, default=6.0)
     e.add_argument("--baud", type=int, default=9600, choices=(9600, 19200))
+    e.add_argument("--bps", type=float, default=0,
+                   help="real bytes/s of the link (default baud/10); use the measured value for Fuse")
+    e.add_argument("--fuse", action="store_true", help="preset for player_fuse*.tap (long fills allowed)")
     e.add_argument("--util", type=float, default=1.0, help="fraction of the line bandwidth to use")
     e.add_argument("--dither", default="bayer8", choices=("bayer8", "bayer4", "threshold", "fs"))
     e.add_argument("--hysteresis", type=float, default=24.0,
