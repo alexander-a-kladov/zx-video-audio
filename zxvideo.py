@@ -67,10 +67,10 @@ def _bayer(n):
     return m
 
 
-def bayer_thresholds(n):
+def bayer_thresholds(n, shape=(H, W)):
     m = _bayer(n)
     t = (m + 0.5) / (n * n) * 255.0
-    return np.tile(t, (H // n, W // n))
+    return np.tile(t, (-(-shape[0] // n), -(-shape[1] // n)))[: shape[0], : shape[1]]
 
 
 def dither_fs(g):
@@ -93,19 +93,56 @@ def dither_fs(g):
     return out
 
 
+def dither_atkinson(g):
+    """Atkinson: diffuses only 6/8 of the error -> higher contrast, cleaner highlights/shadows."""
+    h, w = g.shape
+    buf = g.astype(np.float64).tolist()
+    out = np.zeros((h, w), bool)
+    for y in range(h):
+        r0 = buf[y]
+        r1 = buf[y + 1] if y + 1 < h else None
+        r2 = buf[y + 2] if y + 2 < h else None
+        for x in range(w):
+            old = r0[x]
+            new = 255.0 if old >= 128 else 0.0
+            out[y, x] = new > 0
+            e = (old - new) / 8.0
+            if x + 1 < w: r0[x + 1] += e
+            if x + 2 < w: r0[x + 2] += e
+            if r1 is not None:
+                if x > 0: r1[x - 1] += e
+                r1[x] += e
+                if x + 1 < w: r1[x + 1] += e
+            if r2 is not None: r2[x] += e
+    return out
+
+
+DITHERS = ("none", "bayer2", "bayer4", "bayer8", "fs", "atkinson")
+ORDERED = ("none", "bayer2", "bayer4", "bayer8")
+
+
 class Ditherer:
-    def __init__(self, mode, hysteresis):
+    """size=(w,h) of the video area, offset=(x0,y0) of that area on the 256x192 screen (so the
+    ordered-dither matrix keeps its phase relative to the screen).  Ordered modes + 'none' support
+    temporal hysteresis (pixel flips only if clearly past its threshold) which keeps static
+    areas bit-identical from frame to frame - that is what makes delta coding cheap."""
+    def __init__(self, mode, hysteresis, size=(W, H), offset=(0, 0), threshold=127.5):
+        if mode == "threshold": mode = "none"                    # old name
         self.mode, self.h, self.prev = mode, hysteresis, None
-        self.thr = {"bayer8": bayer_thresholds(8), "bayer4": bayer_thresholds(4)}.get(mode)
+        w, h = size; x0, y0 = offset
+        if mode == "none":
+            self.thr = np.full((h, w), float(threshold))
+        elif mode.startswith("bayer"):
+            self.thr = bayer_thresholds(int(mode[5:]), (H, W))[y0:y0 + h, x0:x0 + w]
+        else:
+            self.thr = None
 
     def __call__(self, g):
-        if self.mode == "fs":
-            return dither_fs(g)
-        if self.mode == "threshold":
-            return g > 127.5
+        if self.mode == "fs": return dither_fs(g)
+        if self.mode == "atkinson": return dither_atkinson(g)
         if self.prev is None or self.h <= 0:
             lit = g > self.thr
-        else:   # hysteresis: only flip a pixel when it is clearly past the threshold
+        else:
             lit = np.where(self.prev, g > self.thr - self.h, g > self.thr + self.h)
         self.prev = lit
         return lit
@@ -230,14 +267,14 @@ class Encoder:
 
 
 # ---- video input -------------------------------------------------------------
-def ffmpeg_frames(path, fps, fit, start, duration, vf_extra):
+def ffmpeg_frames(path, fps, fit, start, duration, vf_extra, w=W, h=H):
     if fit == "letterbox":
-        vf = (f"fps={fps},scale={W}:{H}:force_original_aspect_ratio=decrease:flags=lanczos,"
-              f"pad={W}:{H}:(ow-iw)/2:(oh-ih)/2:black")
+        vf = (f"fps={fps},scale={w}:{h}:force_original_aspect_ratio=decrease:flags=lanczos,"
+              f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:black")
     elif fit == "crop":
-        vf = f"fps={fps},scale={W}:{H}:force_original_aspect_ratio=increase:flags=lanczos,crop={W}:{H}"
+        vf = f"fps={fps},scale={w}:{h}:force_original_aspect_ratio=increase:flags=lanczos,crop={w}:{h}"
     else:
-        vf = f"fps={fps},scale={W}:{H}:flags=lanczos"
+        vf = f"fps={fps},scale={w}:{h}:flags=lanczos"
     if vf_extra:
         vf += "," + vf_extra
     cmd = ["ffmpeg", "-v", "error"]
@@ -246,23 +283,33 @@ def ffmpeg_frames(path, fps, fit, start, duration, vf_extra):
     if duration: cmd += ["-t", str(duration)]
     cmd += ["-vf", vf + ",format=gray", "-f", "rawvideo", "-pix_fmt", "gray", "-"]
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE)
-    n = W * H
+    n = w * h
     while True:
         buf = p.stdout.read(n)
         if len(buf) < n: break
-        yield np.frombuffer(buf, np.uint8).reshape(H, W)
+        yield np.frombuffer(buf, np.uint8).reshape(h, w)
     p.wait()
 
 
-def synthetic_frames(fps, seconds=6):
+def synthetic_frames(fps, seconds=6, w=W, h=H):
     """No-video demo: bouncing disc over a gradient."""
-    yy, xx = np.mgrid[0:H, 0:W]
+    yy, xx = np.mgrid[0:h, 0:w]
     for f in range(int(fps * seconds)):
         t = f / fps
-        cx = W / 2 + 80 * np.sin(t * 2.0); cy = H / 2 + 50 * np.cos(t * 1.3)
-        bg = 40 + 120 * xx / W
-        disc = (xx - cx) ** 2 + (yy - cy) ** 2 < 35 ** 2
+        cx = w / 2 + 0.3 * w * np.sin(t * 2.0); cy = h / 2 + 0.26 * h * np.cos(t * 1.3)
+        bg = 40 + 120 * xx / w
+        disc = (xx - cx) ** 2 + (yy - cy) ** 2 < (0.18 * w) ** 2
         yield np.where(disc, 235, bg).astype(np.uint8)
+
+
+def parse_size(txt):
+    try:
+        w, h = (int(v) for v in txt.lower().replace("*", "x").split("x"))
+    except ValueError:
+        sys.exit("--size must look like 192x144")
+    if not (8 <= w <= W and 8 <= h <= H and w % 8 == 0 and h % 8 == 0):
+        sys.exit(f"--size: width and height must be multiples of 8, at most {W}x{H}")
+    return w, h
 
 
 # ---- commands ----------------------------------------------------------------
@@ -272,18 +319,25 @@ def cmd_encode(a):
     bps = a.bps or a.baud / 10       # bytes/s the link really delivers (measure it, see README)
     budget = int(bps * a.util / a.fps)
     max_fill = a.max_fill or (8 if a.baud <= 9600 else 3)
+    vw, vh = parse_size(a.size)
+    x0, y0 = (W - vw) // 2, (H - vh) // 2                 # centred on the 256x192 screen
     enc = Encoder(budget, max_fill, a.refresh)
-    dith = Ditherer(a.dither, a.hysteresis)
-    src = (synthetic_frames(a.fps) if a.input == "synthetic"
-           else ffmpeg_frames(a.input, a.fps, a.fit, a.start, a.duration, a.vf))
+    dith = Ditherer(a.dither, a.hysteresis, (vw, vh), (x0, y0), a.threshold)
+    if a.dither in ("fs", "atkinson") and a.hysteresis: print("note: hysteresis only applies to none/bayer dithers", file=sys.stderr)
+    src = (synthetic_frames(a.fps, w=vw, h=vh) if a.input == "synthetic"
+           else ffmpeg_frames(a.input, a.fps, a.fit, a.start, a.duration, a.vf, vw, vh))
+    bg_lit = a.bg == "white"                              # lit pixel = paper (bit 0)
     chunks, key_len, n = [], 0, 0
     t0 = time.time()
     for g in src:
         g = g.astype(np.float32)
+        if a.gamma != 1.0: g = 255.0 * (g / 255.0) ** (1.0 / a.gamma)
         g = np.clip((g - 128) * a.contrast + 128 + a.brightness, 0, 255)
         lit = dith(g)
         if a.invert: lit = ~lit
-        target = pack_screen(~lit)                   # bright -> paper (0), dark -> ink (1)
+        canvas = np.full((H, W), bg_lit, bool)            # margins: constant, cost nothing after the keyframe
+        canvas[y0:y0 + vh, x0:x0 + vw] = lit
+        target = pack_screen(~canvas)                     # bright -> paper (0), dark -> ink (1)
         if n == 0 and a.keyframe:
             blob = enc.frame(target, budget=10**6)
             key_len = len(blob)
@@ -298,8 +352,8 @@ def cmd_encode(a):
         f.write(HDR.pack(MAGIC, a.baud, int(a.fps * 100), budget, nf, key_len))
         for c in chunks: f.write(c)
     total = sum(map(len, chunks))
-    print(f"\n{n} frames, budget {budget} B/frame, keyframe {key_len} B, total {total} B "
-          f"= {total * 10 / a.baud:.1f} s on the wire at {a.baud} baud "
+    print(f"\n{vw}x{vh} at ({x0},{y0}), dither {a.dither}: {n} frames, budget {budget} B/frame, "
+          f"keyframe {key_len} B, total {total} B = {total / bps:.1f} s at {bps:.0f} B/s "
           f"({time.time() - t0:.1f}s to encode)", file=sys.stderr)
 
 
@@ -398,9 +452,16 @@ def main():
                    help="real bytes/s of the link (default baud/10); use the measured value for Fuse")
     e.add_argument("--fuse", action="store_true", help="preset for player_fuse*.tap (long fills allowed)")
     e.add_argument("--util", type=float, default=1.0, help="fraction of the line bandwidth to use")
-    e.add_argument("--dither", default="bayer8", choices=("bayer8", "bayer4", "threshold", "fs"))
+    e.add_argument("--dither", default="bayer8", choices=DITHERS + ("threshold",),
+                   help="none = plain threshold, bayer2/4/8 = ordered, fs = Floyd-Steinberg, atkinson")
+    e.add_argument("--threshold", type=float, default=127.5, help="level for --dither none (0-255)")
+    e.add_argument("--size", default="256x192",
+                   help="video area WxH, multiples of 8, max 256x192; shown centred on the screen")
+    e.add_argument("--bg", default="white", choices=("white", "black"),
+                   help="colour of the screen around a smaller video (white matches the default border)")
+    e.add_argument("--gamma", type=float, default=1.0, help=">1 brightens midtones")
     e.add_argument("--hysteresis", type=float, default=24.0,
-                   help="bayer only: grey-level margin before a pixel may flip (0 = off)")
+                   help="none/bayer only: grey-level margin before a pixel may flip (0 = off)")
     e.add_argument("--contrast", type=float, default=1.0)
     e.add_argument("--brightness", type=float, default=0.0)
     e.add_argument("--invert", action="store_true")
