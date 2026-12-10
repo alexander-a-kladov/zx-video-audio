@@ -317,7 +317,7 @@ def cmd_encode(a):
     if a.fuse:                       # ROM-channel build: no timing windows, so long fills are fine
         a.max_fill = a.max_fill or 33
     bps = a.bps or a.baud / 10       # bytes/s the link really delivers (measure it, see README)
-    budget = int(bps * a.util / a.fps)
+    budget = a.frame_bytes or int(bps * a.util / a.fps)
     max_fill = a.max_fill or (8 if a.baud <= 9600 else 3)
     vw, vh = parse_size(a.size)
     x0, y0 = (W - vw) // 2, (H - vh) // 2                 # centred on the 256x192 screen
@@ -329,6 +329,11 @@ def cmd_encode(a):
     bg_lit = a.bg == "white"                              # lit pixel = paper (bit 0)
     chunks, key_len, n = [], 0, 0
     t0 = time.time()
+    if a.fit_tape:                   # size every frame so the whole video just fits in the tape player's RAM
+        src = list(src)
+        total_frames = len(src)
+        if not a.keyframe:
+            enc.budget = budget = max(8, TAPE_CAP // total_frames)
     for g in src:
         g = g.astype(np.float32)
         if a.gamma != 1.0: g = 255.0 * (g / 255.0) ** (1.0 / a.gamma)
@@ -341,6 +346,8 @@ def cmd_encode(a):
         if n == 0 and a.keyframe:
             blob = enc.frame(target, budget=10**6)
             key_len = len(blob)
+            if a.fit_tape:
+                enc.budget = budget = max(8, (TAPE_CAP - key_len) // max(1, total_frames - 1))
         else:
             blob = enc.frame(target)
         chunks.append(blob)
@@ -411,6 +418,90 @@ def cmd_test(a):
     print(f"{a.output}: {len(out)} bytes ({len(out) * 10 / 9600:.1f} s at 9600 baud)", file=sys.stderr)
 
 
+# ---- stand-alone tape (no serial) ---------------------------------------------------------------
+TAPE_DATA = 0x8300
+TAPE_CAP = 0x10000 - TAPE_DATA - 4 - 6            # stream bytes that fit after the 4-byte header
+_TAPE_PLAYER = (
+    "7XMIgdkiCoHZMfCC7VY6AIMyDoEqAoMRBIMZIgyBzdmA+wEEgyEAQBYACgO3+jiAXxkKA3cjGPL+/ygy/sA4E/7gOBzmH1cK"
+    "A18ZFgAKA3cjGNfmPzxfCgN3Ix0g+RjK5h/GAl8KA3cjHSD7GLw6DoF2PSD8zZaAOhCBtygDdhj0KgyBt+1CIAbN2YABBIMh"
+    "AEAWABiUxdXlPn/b/i/mEU8++9v+L+YBB7FPOg+BL6FfeTIPgctDKAg6EIHuATIQgctLwvmAy2MoCzoRgTzmBzIRgdP+4dHB"
+    "ySEAQBEBQAH/FzYA7bAhAFgRAVgB/wI2OO2wOhGB0/7JPgfT/tkqCoHZ7XsIgfvJAAAAAAAAAAAABw=="
+)
+
+
+def tape_player():
+    f = os.path.join(os.path.dirname(os.path.abspath(__file__)), "player_tape.bin")
+    if os.path.exists(f):
+        return open(f, "rb").read()
+    import base64
+    return base64.b64decode(_TAPE_PLAYER)
+
+
+def trim_frame(chunk):
+    """The .zxv frames are padded with FF to a constant size for the serial link; a tape doesn't
+    need that. Walk the tokens and keep everything up to and including the first end-of-frame."""
+    i, n = 0, len(chunk)
+    while i < n:
+        t = chunk[i]
+        if t == 0xFF: return chunk[:i + 1]
+        if t < 0x80: i += 2
+        elif t < 0xC0: i += 2 + (t & 0x3F)
+        elif t < 0xE0: i += 2
+        else: i += 3
+    return chunk + b"\xff"
+
+
+def _tblock(flag, data):
+    p = bytes([flag]) + data
+    c = 0
+    for b in p: c ^= b
+    return struct.pack("<H", len(p) + 1) + p + bytes([c])
+
+
+def _theader(typ, name, length, p1, p2):
+    return _tblock(0, bytes([typ]) + name.ljust(10).encode()[:10] + struct.pack("<HHH", length, p1, p2))
+
+
+def _tnum(n): return str(n).encode() + b"\x0e\x00\x00" + struct.pack("<H", n) + b"\x00"
+
+
+def _tline(no, body):
+    body += b"\x0d"
+    return struct.pack(">H", no) + struct.pack("<H", len(body)) + body
+
+
+def cmd_tap(a):
+    baud, fps, fb, nf, kl, data = read_zxv(a.input)
+    k = a.interrupts or max(1, round(50 / fps))
+    eff = 50.0 / k
+    if abs(eff - fps) / fps > 0.03:
+        print(f"note: the video was encoded for {fps:g} fps but the tape player runs at 50/{k} = {eff:g} fps "
+              f"(it will play {100 * (eff / fps - 1):+.0f}% in speed). Encode with --fps {eff:g} "
+              f"(possible: 25, 16.67, 12.5, 10, 8.33, 7.14, 6.25, 5.56, 5 ...) or pass --interrupts.", file=sys.stderr)
+    sizes = ([kl] if kl else []) + [fb] * nf
+    stream, pos = bytearray(), 0
+    for s_ in sizes:
+        stream += trim_frame(data[pos:pos + s_]); pos += s_
+    if len(stream) > TAPE_CAP:
+        sys.exit(f"the video needs {len(stream)} bytes but the tape player has room for {TAPE_CAP}.\n"
+                 f"Re-encode with --fit-tape (sizes frames to fit), or fewer frames (--duration), a lower --fps, "
+                 f"a smaller --size, or a smaller --frame-bytes / --bps.")
+    video = bytes([k, 0]) + struct.pack("<H", len(stream)) + bytes(stream)
+    player = tape_player()
+    prog = b"".join(_tline(10 * (i + 1), l) for i, l in enumerate([
+        b"\xfd" + _tnum(32767),                      # CLEAR 32767
+        b"\xef\x22\x22\xaf",                        # LOAD ""CODE   (player)
+        b"\xef\x22\x22\xaf",                        # LOAD ""CODE   (video)
+        b"\xf9\xc0" + _tnum(32768)]))               # RANDOMIZE USR 32768
+    tap = (_theader(0, "zxvideo", len(prog), 10, len(prog)) + _tblock(0xFF, prog) +
+           _theader(3, "player", len(player), 0x8000, 0x8000) + _tblock(0xFF, player) +
+           _theader(3, "video", len(video), TAPE_DATA, 0x8000) + _tblock(0xFF, video))
+    open(a.output, "wb").write(tap)
+    frames = len(sizes)
+    print(f"{a.output}: {frames} frames at {eff:g} fps = {frames / eff:.1f} s per loop, stream {len(stream)} B "
+          f"({TAPE_CAP - len(stream)} B free), tape {len(tap)} B", file=sys.stderr)
+
+
 def cmd_play(a):
     baud, fps, fb, nf, kl, data = read_zxv(a.input)
     input("Press any key on the Spectrum (player banner), THEN press ENTER here to start streaming: ")
@@ -451,6 +542,9 @@ def main():
     e.add_argument("--bps", type=float, default=0,
                    help="real bytes/s of the link (default baud/10); use the measured value for Fuse")
     e.add_argument("--fuse", action="store_true", help="preset for player_fuse*.tap (long fills allowed)")
+    e.add_argument("--frame-bytes", type=int, default=0, help="bytes per frame (overrides --bps/--fps based budget)")
+    e.add_argument("--fit-tape", action="store_true",
+                   help="for the `tap` command: choose the per-frame budget so the whole video fills the tape player's RAM")
     e.add_argument("--util", type=float, default=1.0, help="fraction of the line bandwidth to use")
     e.add_argument("--dither", default="bayer8", choices=DITHERS + ("threshold",),
                    help="none = plain threshold, bayer2/4/8 = ordered, fs = Floyd-Steinberg, atkinson")
@@ -482,6 +576,12 @@ def main():
 
     t = sp.add_parser("test", help="write a test-pattern stream")
     t.add_argument("output"); t.set_defaults(fn=cmd_test)
+
+    tp = sp.add_parser("tap", help=".zxv -> stand-alone looping tape (player + video, no serial interface)")
+    tp.add_argument("input"); tp.add_argument("output")
+    tp.add_argument("--interrupts", type=int, default=0,
+                    help="frame time in 50 Hz interrupts (default: from the video's fps; fps = 50/k)")
+    tp.set_defaults(fn=cmd_tap)
 
     p = sp.add_parser("play", help="stream .zxv to Fuse (FIFO) or a serial port")
     p.add_argument("input")
