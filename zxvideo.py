@@ -39,7 +39,9 @@ import numpy as np
 W, H = 256, 192
 CELLS = 6144
 MAGIC = b"ZXV1"
-HDR = struct.Struct("<4sIHHII")   # magic, baud, fps*100, frame_bytes, nframes, key_len
+HDR = struct.Struct("<4sIHHII")   # v1: magic, baud, fps*100, frame_bytes, nframes, key_len
+MAGIC2 = b"ZXV2"
+HDR2 = struct.Struct("<4sIHHIIHHHH")   # v2 = v1 + video area x, y, w, h (pixels) on the 256x192 screen
 
 # ---- ZX screen layout --------------------------------------------------------
 _y = np.arange(H)[:, None]
@@ -356,7 +358,7 @@ def cmd_encode(a):
             print(f"\r{n} frames  {sum(map(len, chunks)) / 1024:.0f} KiB", end="", file=sys.stderr)
     nf = n - (1 if key_len else 0)
     with open(a.output, "wb") as f:
-        f.write(HDR.pack(MAGIC, a.baud, int(a.fps * 100), budget, nf, key_len))
+        f.write(HDR2.pack(MAGIC2, a.baud, int(a.fps * 100), budget, nf, key_len, x0, y0, vw, vh))
         for c in chunks: f.write(c)
     total = sum(map(len, chunks))
     print(f"\n{vw}x{vh} at ({x0},{y0}), dither {a.dither}: {n} frames, budget {budget} B/frame, "
@@ -374,11 +376,19 @@ def stuff(data):
     return bytes(out)
 
 
-def read_zxv(path):
+def read_zxv_ex(path):
+    """-> baud, fps, frame_bytes, nframes, key_len, data, (video x, y, w, h)"""
     raw = open(path, "rb").read()
+    if raw[:4] == MAGIC2:
+        _, baud, fps100, fb, nf, kl, x, y, w, h = HDR2.unpack_from(raw)
+        return baud, fps100 / 100, fb, nf, kl, raw[HDR2.size:], (x, y, w, h)
     magic, baud, fps100, fb, nf, kl = HDR.unpack_from(raw)
     assert magic == MAGIC, "not a .zxv file"
-    return baud, fps100 / 100, fb, nf, kl, raw[HDR.size:]
+    return baud, fps100 / 100, fb, nf, kl, raw[HDR.size:], (0, 0, W, H)
+
+
+def read_zxv(path):
+    return read_zxv_ex(path)[:6]
 
 
 def cmd_preview(a):
@@ -420,12 +430,14 @@ def cmd_test(a):
 
 # ---- stand-alone tape (no serial) ---------------------------------------------------------------
 TAPE_DATA = 0x8300
-TAPE_CAP = 0x10000 - TAPE_DATA - 4 - 6            # stream bytes that fit after the 4-byte header
+TAPE_HDR = 12
+TAPE_CAP = 0x10000 - TAPE_DATA - TAPE_HDR - 6     # stream bytes that fit after the 12-byte header
 _TAPE_PLAYER = (
-    "7XMIgdkiCoHZMfCC7VY6AIMyDoEqAoMRBIMZIgyBzdmA+wEEgyEAQBYACgO3+jiAXxkKA3cjGPL+/ygy/sA4E/7gOBzmH1cK"
-    "A18ZFgAKA3cjGNfmPzxfCgN3Ix0g+RjK5h/GAl8KA3cjHSD7GLw6DoF2PSD8zZaAOhCBtygDdhj0KgyBt+1CIAbN2YABBIMh"
-    "AEAWABiUxdXlPn/b/i/mEU8++9v+L+YBB7FPOg+BL6FfeTIPgctDKAg6EIHuATIQgctLwvmAy2MoCzoRgTzmBzIRgdP+4dHB"
-    "ySEAQBEBQAH/FzYA7bAhAFgRAVgB/wI2OO2wOhGB0/7JPgfT/tkqCoHZ7XsIgfvJAAAAAAAAAAAABw=="
+    "7XNRgdkiU4HZMfCC7VY6AIMyV4E6BIMyWoEqAoMRDIMZIlWBOgGD5gEgBc30gBgGze6AzRCB+wEMgyEAQBYACgO3+k2AXxkK"
+    "A3cjGPL+/ygy/sA4E/7gOBzmH1cKA18ZFgAKA3cjGNfmPzxfCgN3Ix0g+RjK5h/GAl8KA3cjHSD7GLw6V4F2PSD8zauAOlmB"
+    "tygDdhj0KlWBt+1CIAbNEIEBDIMhAEAWABiUxdXlPn/b/i/mEU8++9v+L+YBB7FPOliBL6FfeTJYgctDKAg6WYHuATJZgctL"
+    "wkKBy2MoCzpagTzmBzJagdP+4dHByTpagdP+ySEAQBEBQAH/FzYA7bAhAFgRAVgB/wI2OO2wGN4qCIM6BoNHxeU6BYNPBgA2"
+    "AA0oBVRdHO2w4cHNM4EQ5xYAySR85gfAfcYgb9h81ghnyT4H0/7ZKlOB2e17UYH7yQAAAAAAAAAAAAc="
 )
 
 
@@ -435,20 +447,6 @@ def tape_player():
         return open(f, "rb").read()
     import base64
     return base64.b64decode(_TAPE_PLAYER)
-
-
-def trim_frame(chunk):
-    """The .zxv frames are padded with FF to a constant size for the serial link; a tape doesn't
-    need that. Walk the tokens and keep everything up to and including the first end-of-frame."""
-    i, n = 0, len(chunk)
-    while i < n:
-        t = chunk[i]
-        if t == 0xFF: return chunk[:i + 1]
-        if t < 0x80: i += 2
-        elif t < 0xC0: i += 2 + (t & 0x3F)
-        elif t < 0xE0: i += 2
-        else: i += 3
-    return chunk + b"\xff"
 
 
 def _tblock(flag, data):
@@ -470,36 +468,101 @@ def _tline(no, body):
     return struct.pack(">H", no) + struct.pack("<H", len(body)) + body
 
 
+def load_scr(path):
+    d = open(path, "rb").read()
+    if len(d) == 6144: d += bytes([0x38]) * 768            # bitmap only: black ink on white paper
+    if len(d) != 6912: sys.exit(f"{path}: a .scr file must be 6912 bytes (or 6144 bitmap-only), got {len(d)}")
+    return d
+
+
+def cell_rect_mask(cx0, cx1, y0, y1):
+    """bool[6144] of the bitmap cells covering columns cx0..cx1 (8-pixel cells) and pixel rows y0..y1."""
+    m = np.zeros(CELLS, bool)
+    m[OFF[y0:y1 + 1, cx0:cx1 + 1]] = True
+    return m
+
+
 def cmd_tap(a):
-    baud, fps, fb, nf, kl, data = read_zxv(a.input)
+    baud, fps, fb, nf, kl, data, (vx, vy, vw, vh) = read_zxv_ex(a.input)
     k = a.interrupts or max(1, round(50 / fps))
     eff = 50.0 / k
     if abs(eff - fps) / fps > 0.03:
         print(f"note: the video was encoded for {fps:g} fps but the tape player runs at 50/{k} = {eff:g} fps "
               f"(it will play {100 * (eff / fps - 1):+.0f}% in speed). Encode with --fps {eff:g} "
               f"(possible: 25, 16.67, 12.5, 10, 8.33, 7.14, 6.25, 5.56, 5 ...) or pass --interrupts.", file=sys.stderr)
+    # what the Spectrum displayed after every frame of the serial-link stream
     sizes = ([kl] if kl else []) + [fb] * nf
-    stream, pos = bytearray(), 0
+    scr, ptr, pos, states = np.zeros(CELLS, np.uint8), 0, 0, []
     for s_ in sizes:
-        stream += trim_frame(data[pos:pos + s_]); pos += s_
+        ptr = decode_stream(data[pos:pos + s_], scr, ptr); pos += s_
+        states.append(scr.copy())
+
+    # --- geometry: video pixels, and the rectangle that is wiped on every loop
+    vx0c, vx1c, vy0, vy1 = vx // 8, (vx + vw - 1) // 8, vy, vy + vh - 1
+    pic = load_scr(a.scr) if a.scr else None
+    if a.clear_rect:
+        try:
+            rx, ry, rw, rh = (int(v) for v in a.clear_rect.replace("x", ",").split(","))
+        except ValueError:
+            sys.exit("--clear-rect must be X,Y,W,H in pixels, e.g. 32,24,192,144")
+        if rw < 1 or rh < 1 or rx < 0 or ry < 0 or rx + rw > W or ry + rh > H:
+            sys.exit(f"--clear-rect must lie inside the {W}x{H} screen")
+        c0, c1, r0, r1 = rx // 8, (rx + rw - 1) // 8, ry, ry + rh - 1       # rounded outwards to whole cells
+        if not (c0 <= vx0c and c1 >= vx1c and r0 <= vy0 and r1 >= vy1):
+            sys.exit(f"--clear-rect (cells {c0}..{c1}, rows {r0}..{r1}) must contain the video area "
+                     f"(x {vx}..{vx + vw - 1}, y {vy}..{vy1}), otherwise old frames would stay on screen after a loop")
+    elif pic is not None:
+        c0, c1, r0, r1 = vx0c, vx1c, vy0, vy1             # with a picture: only the video area
+    else:
+        c0, c1, r0, r1 = 0, 31, 0, H - 1                   # no picture: the whole screen, as a plain clear
+    R = cell_rect_mask(c0, c1, r0, r1)
+
+    # --- target screens T_i, and the screen S0 the loop restarts from
+    if pic is not None:
+        P = np.frombuffer(pic[:6144], np.uint8)
+        vm = np.zeros((H, W), bool); vm[vy:vy + vh, vx:vx + vw] = True
+        M = pack_screen(vm)                               # 1 bits = video pixels
+        targets = [(st & M) | (P & ~M) for st in states]  # video pixels from the video, the rest from the picture
+        S0 = P.copy(); S0[R] = 0
+    else:
+        targets = states
+        S0 = np.zeros(CELLS, np.uint8)
+    if not R.all():
+        for i, t in enumerate(targets):
+            if (t[~R] != targets[0][~R]).any():
+                sys.exit(f"frame {i}: the video changes cells outside the clear rectangle; enlarge --clear-rect")
+
+    # --- re-encode as plain deltas: no byte budget on a tape, so every change goes in, with long fills
+    enc = Encoder(10**6, max_fill=33, refresh=0)
+    enc.mirror = S0.copy()
+    stream = b"".join(enc.frame(t, budget=10**6) for t in targets)
     if len(stream) > TAPE_CAP:
         sys.exit(f"the video needs {len(stream)} bytes but the tape player has room for {TAPE_CAP}.\n"
                  f"Re-encode with --fit-tape (sizes frames to fit), or fewer frames (--duration), a lower --fps, "
                  f"a smaller --size, or a smaller --frame-bytes / --bps.")
-    video = bytes([k, 0]) + struct.pack("<H", len(stream)) + bytes(stream)
+
+    flags = 1 if pic is not None else 0
+    addr = 0x4000 + int(OFF[r0, c0])
+    head = (bytes([k, flags]) + struct.pack("<H", len(stream)) +
+            bytes([a.border & 7, c1 - c0 + 1, r1 - r0 + 1, 0]) + struct.pack("<H", addr) + b"\0\0")
+    video = head + stream
     player = tape_player()
-    prog = b"".join(_tline(10 * (i + 1), l) for i, l in enumerate([
-        b"\xfd" + _tnum(32767),                      # CLEAR 32767
-        b"\xef\x22\x22\xaf",                        # LOAD ""CODE   (player)
-        b"\xef\x22\x22\xaf",                        # LOAD ""CODE   (video)
-        b"\xf9\xc0" + _tnum(32768)]))               # RANDOMIZE USR 32768
+    lines = [b"\xfd" + _tnum(32767),                     # CLEAR 32767
+             b"\xef\x22\x22\xaf",                        # LOAD ""CODE   (player)
+             b"\xef\x22\x22\xaf"]                        # LOAD ""CODE   (video)
+    if pic is not None: lines.append(b"\xef\x22\x22\xaa")   # LOAD ""SCREEN$  (last: the loader's text can't touch it)
+    lines.append(b"\xf9\xc0" + _tnum(32768))              # RANDOMIZE USR 32768
+    prog = b"".join(_tline(10 * (i + 1), l) for i, l in enumerate(lines))
     tap = (_theader(0, "zxvideo", len(prog), 10, len(prog)) + _tblock(0xFF, prog) +
            _theader(3, "player", len(player), 0x8000, 0x8000) + _tblock(0xFF, player) +
            _theader(3, "video", len(video), TAPE_DATA, 0x8000) + _tblock(0xFF, video))
+    if pic is not None:
+        tap += _theader(3, "picture", len(pic), 0x4000, 0x8000) + _tblock(0xFF, pic)
     open(a.output, "wb").write(tap)
     frames = len(sizes)
     print(f"{a.output}: {frames} frames at {eff:g} fps = {frames / eff:.1f} s per loop, stream {len(stream)} B "
-          f"({TAPE_CAP - len(stream)} B free), tape {len(tap)} B", file=sys.stderr)
+          f"({TAPE_CAP - len(stream)} B free), tape {len(tap)} B | border {a.border & 7}, "
+          f"{'picture, ' if pic is not None else ''}cleared each loop: x {c0 * 8}..{c1 * 8 + 7}, y {r0}..{r1}", file=sys.stderr)
 
 
 def cmd_play(a):
@@ -581,6 +644,14 @@ def main():
     tp.add_argument("input"); tp.add_argument("output")
     tp.add_argument("--interrupts", type=int, default=0,
                     help="frame time in 50 Hz interrupts (default: from the video's fps; fps = 50/k)")
+    tp.add_argument("--border", type=int, default=7, choices=range(8), metavar="0-7",
+                    help="border colour (0 black 1 blue 2 red 3 magenta 4 green 5 cyan 6 yellow 7 white)")
+    tp.add_argument("--scr", help="background picture, a native ZX .scr (6912 B): shown around the video and kept "
+                                  "intact; only the video area (or --clear-rect) is wiped on every loop")
+    tp.add_argument("--clear-rect", metavar="X,Y,W,H",
+                    help="screen area in pixels that is wiped on every loop (rounded out to 8-pixel cells; must "
+                         "contain the video area). Default: the video area as stored in the .zxv, or the whole "
+                         "screen when there is no picture")
     tp.set_defaults(fn=cmd_tap)
 
     p = sp.add_parser("play", help="stream .zxv to Fuse (FIFO) or a serial port")
