@@ -5,7 +5,11 @@
 | `zxvideo.py` | host (Ubuntu): `encode`, `preview`, `play`, `test` |
 | `player_fuse.tap` | **player for Fuse** - BASIC loader does `OPEN #4;"b"`, then the code reads bytes through the Interface 1 ROM channel (like your `INKEY$ #4` test) |
 | `player_hw.tap`, `player_hw_19200.tap` | player for a **real** Interface 1 + serial cable (bit-banged receiver, 9600 / 19200 baud) |
-| `player.asm`, `mktap.py` | Z80 source (`ROMIO`, `HANDSHAKE`, `BAUD` constants) and the loader-tap builder |
+| `player_fuse.asm` | **commented Z80 source of the Fuse video player** (build: `pasmo player_fuse.asm player_fuse.bin`, then `python3 mktap.py player_fuse.bin player_fuse.tap [19200]`) |
+| `mkptxplay.py` | helper that builds Bulba's PTxPlay (AY player) for ZX from the `PTxPlay.asm` you supply (needs sjasmplus) |
+| `aytest.py` | emulator test: AY registers of a music tape == a bare reference run of the player |
+| `player_tape.asm` | Z80 source of the stand-alone looping tape player (embedded in `zxvideo.py`) |
+| `player.asm`, `mktap.py` | `player.asm`: combined source incl. the real-hardware bit-banged receiver (`ROMIO`, `HANDSHAKE`, `BAUD` constants); `mktap.py`: loader-tap builder |
 | `simtest.py` | Z80-emulator tests of the real binary (`pip install z80`, needs `pasmo`) |
 | `demo.zxv`, `test.zxv` | demo stream (no video needed) / test-pattern stream |
 
@@ -29,12 +33,151 @@ automatically). Fuse is not real-time-limited, so ROM speed does not matter ther
 `python3 zxvideo.py play movie.zxv --serial /dev/ttyUSB0 --baud 9600` with `player_hw.tap`
 (8N1, no stuffing; the receive loop is cycle-timed for the chosen baud). Untested on hardware.
 
-## Keys on the Spectrum
-`SPACE` freeze/unfreeze display (stream keeps running), `B` border colour, `Q` quit to BASIC.
+## On the Spectrum
+The border never changes by itself; only `B` changes it.
+
+| key | action |
+|---|---|
+| `SPACE` | pause / resume. Fuse build: a true pause - the player stops reading, the pipe fills and the host blocks, nothing is lost. Hardware build: freezes the display (stream keeps running) |
+| `C` | **clear screen for the next video**: clears bitmap + attributes, resets the decoder and swallows anything left in the pipe. Works any time, also after a video has finished |
+| `B` | cycle the base border colour |
+| `Q` | quit to BASIC |
+
+Playing several videos in a row: let the first one end (or stop `zxvideo.py play` with Ctrl-C), press `C`
+on the Spectrum, then start `zxvideo.py play next.zxv` and press ENTER. Each `.zxv` starts with a full
+keyframe, so it always begins correctly on a blank screen. (Press `C` only when the old `play` has
+stopped, otherwise it keeps feeding the pipe.)
 
 ## Tuning the encoder
-`--fps` is the main knob: bytes/frame = baud/10/fps (160 B at 6 fps / 9600). `--hysteresis`
-(default 24) suppresses dither flicker, `--dither bayer8|bayer4|threshold|fs`,
-`--contrast/--brightness/--invert`, `--vf "eq=gamma=1.4"`, `--fit`, `--start/--duration`,
-`--refresh N`, `--no-keyframe`. `zxvideo.py preview movie.zxv out.mp4` shows what the
-Spectrum will draw. `zxvideo.py test test.zxv` makes a test-pattern stream.
+`--fps` is the main knob: bytes/frame = bps/fps (use the measured link rate with `--bps`, see above).
+
+**Size** - `--size WxH` (multiples of 8, up to 256x192, default full screen). The video is scaled
+(`--fit letterbox|crop|stretch`) into that area and shown **centred** on the Spectrum screen; the
+surrounding screen is constant (`--bg white|black`, white matches the default border), so it costs
+no bytes after the first frame. A smaller picture means fewer cells change per frame, i.e. better
+quality for the same byte budget: try `--size 192x144` or `128x96`. Horizontal centring is exact
+to the pixel (offset is a multiple of 4).
+
+**Dithering** - `--dither`:
+| mode | look | cost |
+|---|---|---|
+| `bayer8` (default) | regular crosshatch, very stable between frames | cheapest |
+| `bayer4`, `bayer2` | coarser pattern, less grey levels, sharper edges | cheapest |
+| `none` | plain threshold (`--threshold 0-255`): graphic/high-contrast, line art, titles | cheapest |
+| `atkinson` | error diffusion with crisp highlights/shadows, classic Mac look | more flicker |
+| `fs` | Floyd-Steinberg, smoothest tones | most flicker, most bytes |
+
+`--hysteresis N` (default 24, for `none`/`bayer*`) stops pixels flickering from frame to frame; raise it
+for noisy video. Error-diffusion modes ignore it and change more cells per frame, so use them with
+lower `--fps` or a smaller `--size`.
+
+Other: `--contrast/--brightness/--gamma/--invert`, `--vf "eq=saturation=0"` (any ffmpeg filter),
+`--start/--duration`, `--refresh N`, `--no-keyframe`. `zxvideo.py preview movie.zxv out.mp4` shows
+exactly what the Spectrum will draw.
+
+## Stand-alone tape: video + player, no Interface 1 (`zxvideo.py tap`)
+The player is only ~270 bytes, so a short video fits in the 48K together with it (about 31 KB of
+video data). `tap` packs a `.zxv` and the player into one tape; it starts playing as soon as it is
+loaded and **loops forever** (the screen is cleared before every restart).
+
+```
+python3 zxvideo.py encode clip.mp4 clip.zxv --fps 10 --fit-tape --size 192x144
+python3 zxvideo.py tap clip.zxv clip.tap
+```
+* **No serial link, so no byte budget from the baud rate.** `--fit-tape` sizes every frame so the whole
+  clip fills the player's RAM (first frame = full keyframe, the rest share what is left); the smaller
+  the clip, the better the quality. Alternatives: `--frame-bytes N`, `--no-keyframe` (saves ~2-6 KB; the picture
+  then builds up after each clear), `--start/--duration` to cut a piece. If it doesn't fit, `tap` says so.
+* **Timing** comes from the 50 Hz interrupt, so the frame rate must be 50/k: 25, 16.67, 12.5, 10, 8.33,
+  7.14, 6.25, 5.56, 5 ... Encode with one of those `--fps` values (`tap` warns if the speed would be off, or
+  force the divisor with `--interrupts K`).
+* The first frame of each loop takes longer (about 0.1 s) because the keyframe has to be drawn after the clear.
+* Keys: `SPACE` pause / resume, `B` border colour, `Q` quit to BASIC. No help text is shown.
+* Runs on any 48K, in Fuse with plain tape loading (no `--interface1` needed).
+* `python3 tapetest.py clip.tap clip.zxv [--border N]` runs the tape in a Z80 emulator and checks every frame
+  (and the picture / attributes / border) against an independent pixel-by-pixel expectation.
+
+### Border, background picture, and the area that is wiped on every loop
+```
+python3 zxvideo.py tap clip.zxv clip.tap --border 1 --scr back.scr
+python3 zxvideo.py tap clip.zxv clip.tap --scr back.scr --clear-rect 32,24,192,144
+```
+* `--border 0-7`: border colour while playing (default 7 = white; `B` still changes it).
+* `--scr back.scr`: a native 6912-byte `.scr` (6144 bitmap-only is accepted too) shown **around** the video
+  and kept intact, attributes included. Use a smaller `--size` when encoding (e.g. `--size 192x144`): the video
+  is drawn centred over the picture, the picture shows in the margins. The picture is the last tape block, so the
+  loader's messages can't overprint it. Where the video does not line up with 8-pixel cells, the picture's pixels
+  are merged into those edge cells, so nothing of the picture is lost.
+* **What is wiped on each loop** is the *clear rectangle*. Default: the video area, which `encode` stores in the
+  `.zxv` (so the picture outside survives); with no picture the whole screen is wiped, as before.
+  `--clear-rect X,Y,W,H` (pixels, rounded out to 8-pixel cells) overrides it, e.g. to wipe a bigger frame that
+  contains part of the picture; the picture's pixels inside it are redrawn by the first frame after each wipe.
+  It must contain the video area, otherwise `tap` stops with an explanation (old frames would remain on screen).
+* `tap` re-encodes the frames from what the Spectrum would show, with no byte budget and long fills, so a tape is
+  usually smaller than the same stream sent over the serial link. Old v1 `.zxv` files still work but are treated as
+  full-screen video (re-encode to get the video area recorded).
+
+### AY music in the video tape (PT2 / PT3, Sergey Bulba's player)
+```
+python3 mkptxplay.py PTxPlay.asm ptxplay.bin                       # once: build the player (not bundled)
+python3 zxvideo.py encode clip.mp4 clip.zxv --fps 10 --fit-tape --tape-bytes 14000 --size 192x144
+python3 zxvideo.py tap clip.zxv clip.tap --ay-music song.pt2 --ay-player ptxplay.bin
+```
+The tape then plays the module continuously, independent of the video: the music keeps running across loops
+(it loops by itself), `SPACE` pauses video **and** music (the AY is muted, and resumes from the same place),
+`Q` mutes the AY and returns to BASIC with the ROM interrupt setup restored.
+
+* **Hardware:** needs an AY chip: a 128K/+2/+3 (run the tape from the 128K "Tape Loader" or in 48K mode), or a 48K
+  with an AY interface on the standard `$FFFD/$BFFD` ports (Melodik style). On a plain 48K the AY writes do nothing.
+  The ZX build of the player writes through those ports.
+* **The player is not bundled.** `PTxPlay.asm` is Sergey Bulba's universal PT2/PT3 player (it is also kept in e.g. the
+  GitHub project electrified/rc2014-ym2149); `mkptxplay.py` sets it up for ZX (AY ports, ORG 0xC000, no demo
+  module) and assembles it with sjasmplus. Check the player's licence before redistributing tapes. Any other player
+  with the same style of entry points works: `--ay-offsets INIT,PLAY,MUTE,SETUP` (default `3,5,8,10`; SETUP -1 = none),
+  `--ay-player-addr` (the ORG it was built for), `--ay-setup N` for its configuration byte.
+* **How it is played:** the tape player switches to interrupt mode 2 (vector table `0xFE00..0xFF00`, `JP` at `0xFDFD`)
+  and calls the player's `PLAY` on every 50 Hz interrupt, saving every register (also the alternate set, IX, IY), so
+  the music is exact no matter how long a video frame takes to draw. The module type is set through the player's
+  SETUP byte: `--ay-format pt2|pt3` (default: file extension, else pt2), `--ay-noloop` to play once.
+* **Memory:** the player (PTxPlay is about 2.6 KB with its variables) and the module are loaded at `--ay-player-addr`
+  (default `0xC000`) and `--ay-music-addr` (default: right after the player binary, where its variables end).
+  Everything above `0xFDFD` is taken by the interrupt vector, and the video lives from `0x8318` up to the lowest AY
+  address, so **the music costs video space**: with the defaults the stream can be about 15 KB. `tap` prints the
+  room that is left; `encode --fit-tape --tape-bytes N` sizes the frames to exactly fit. To get more room,
+  assemble the player for a higher address (`mkptxplay.py --org 0xE000`) and pass `--ay-player-addr 0xE000`.
+* Checked in the emulator with the real PTxPlay and real `.pt2` / `.pt3` modules (`aytest.py clip.tap ptxplay.bin song.pt2
+  clip.zxv`): the AY register file after every 50 Hz tick is identical to a bare reference run of the player
+  (452 of 453 ticks; the last one is the quit-time mute), the video frames are unaffected, pause/resume continues
+  the music exactly where it stopped. Not verified: how it sounds on real hardware, and Fuse's AY options.
+
+## Beeper audio (separate format, `.zxa`)
+`zxaudio.py` converts wav/mp3 (anything ffmpeg reads) to a 1-bit sigma-delta bit stream for
+the 48K beeper. It is **not a live stream**: the beeper loop and the serial receive routine
+each need the whole CPU, so the audio is loaded into RAM first (about 31 KB), then played.
+Video + audio at the same time is not possible on this hardware.
+
+```
+python3 zxaudio.py encode song.mp3 song.zxa --rate 16500 --start 30 --seconds 15
+python3 zxaudio.py preview song.zxa song_preview.wav        # listen before you load it
+python3 zxaudio.py tap song.zxa song.tap                    # tape: load it in Fuse / real Spectrum
+python3 zxaudio.py tap song.zxa song.tap --scr cover.scr    # + native .scr picture shown while playing
+
+# or over the RS232 link, like the video player:
+fuse-gtk --machine 48 --interface1 --no-rs232-handshake --rs232-rx /tmp/zx_rx \
+         --rs232-tx /dev/null --auto-load --tape player_audio_serial_19200.tap
+python3 zxaudio.py send song.zxa --out /tmp/zx_rx           # after pressing a key on the Spectrum
+```
+Capacity vs quality: ~15 s at 16.5 kHz, ~7 s at 33 kHz, ~21 s at 12 kHz (`--rate`; the
+available rates are 3.5e6/(36+16n), the encoder picks the nearest and keeps the pitch exact).
+Expect telephone-like sound: speech and simple music are fine, dense music is noisy.
+Keys: any key stops playback; then SPACE = play again, Q = quit to BASIC.
+`audioplayer.asm` is the player source (`SERIAL=0` tape, `SERIAL=1` RS232 download);
+the prebuilt `audio_player_*.bin` are what `zxaudio.py tap` and `mktap.py` embed.
+
+### Picture while playing (`tap --scr cover.scr`)
+A standard 6912-byte `.scr` (a 6144-byte bitmap-only file is accepted too) is loaded straight into
+screen RAM, so it costs the song no memory. In this mode the player prints no help text and starts
+playing as soon as loading finishes (any key stops, then SPACE = again, Q = quit, as before).
+By default the picture is the *last* tape block, so the tape loader's "Bytes:" messages cannot
+overprint it; `--scr-first` loads it first so it is visible while the tape loads, at the price of
+those messages overprinting its bottom two rows.

@@ -335,7 +335,7 @@ def cmd_encode(a):
         src = list(src)
         total_frames = len(src)
         if not a.keyframe:
-            enc.budget = budget = max(8, TAPE_CAP // total_frames)
+            enc.budget = budget = max(8, (a.tape_bytes or TAPE_CAP) // total_frames)
     for g in src:
         g = g.astype(np.float32)
         if a.gamma != 1.0: g = 255.0 * (g / 255.0) ** (1.0 / a.gamma)
@@ -430,14 +430,17 @@ def cmd_test(a):
 
 # ---- stand-alone tape (no serial) ---------------------------------------------------------------
 TAPE_DATA = 0x8300
-TAPE_HDR = 12
+TAPE_HDR = 24
+ISR_STUB = 0xFDFD                                  # music build: JP isr here, vector table 0xFE00..0xFF00
 TAPE_CAP = 0x10000 - TAPE_DATA - TAPE_HDR - 6     # stream bytes that fit after the 12-byte header
 _TAPE_PLAYER = (
-    "7XNRgdkiU4HZMfCC7VY6AIMyV4E6BIMyWoEqAoMRDIMZIlWBOgGD5gEgBc30gBgGze6AzRCB+wEMgyEAQBYACgO3+k2AXxkK"
-    "A3cjGPL+/ygy/sA4E/7gOBzmH1cKA18ZFgAKA3cjGNfmPzxfCgN3Ix0g+RjK5h/GAl8KA3cjHSD7GLw6V4F2PSD8zauAOlmB"
-    "tygDdhj0KlWBt+1CIAbNEIEBDIMhAEAWABiUxdXlPn/b/i/mEU8++9v+L+YBB7FPOliBL6FfeTJYgctDKAg6WYHuATJZgctL"
-    "wkKBy2MoCzpagTzmBzJagdP+4dHByTpagdP+ySEAQBEBQAH/FzYA7bAhAFgRAVgB/wI2OO2wGN4qCIM6BoNHxeU6BYNPBgA2"
-    "AA0oBVRdHO2w4cHNM4EQ5xYAySR85gfAfcYgb9h81ghnyT4H0/7ZKlOB2e17UYH7yQAAAAAAAAAAAAc="
+    "8+1z6oHZIuyB2THwgu1WOgCDMvCBOgSDMvOBKgKDERiDGSLugToBg+YBIAXNCIEYBs0Cgc0kgToBg8tPxHmB+wEYgyEAQBYA"
+    "CgO3+laAXxkKA3cjGPL+/ygy/sA4E/7gOBzmH1cKA18ZFgAKA3cjGNfmPzxfCgN3Ix0g+RjK5h/GAl8KA3cjHSD7GLw68IF2"
+    "PSD8zbSAOvKBtygDdhj0Ku6Bt+1CIAbNJIEBGIMhAEAWABiUxdXlPn/b/i/mEU8++9v+L+YBB7FPOvGBL6FfeTLxgctDKAg6"
+    "8oHuATLygctLwlaBy2MoCzrzgTzmBzLzgdP+y0MoBzrygbfEsIHh0cHJOvOB0/7JIQBAEQFAAf8XNgDtsCEAWBEBWAH/AjY4"
+    "7bAY3ioIgzoGg0fF5ToFg08GADYADSgFVF0c7bDhwc1HgRDnFgDJJHzmB8B9xiBv2HzWCGfJ8zoBg8tPKAwqEIPNr4HtVj4/"
+    "7Uc+B9P+2Srsgdnte+qB+8kqCoN8tSgEOgeDdyoSg+1bDIPNrYEhAP4RAf4BAAE2/e2wPsMy/f0hv4Ei/v0+/u1H7V7J1cnp"
+    "OgGDy0/I8yoQg82vgfvJ9cXV5d3l/eXZCPXF1eU68oG3IAYqDoPNr4Hh0cHxCNn94d3h4dHB8fvtTQAAAAAAAAAAAAc="
 )
 
 
@@ -536,32 +539,67 @@ def cmd_tap(a):
     enc = Encoder(10**6, max_fill=33, refresh=0)
     enc.mirror = S0.copy()
     stream = b"".join(enc.frame(t, budget=10**6) for t in targets)
-    if len(stream) > TAPE_CAP:
-        sys.exit(f"the video needs {len(stream)} bytes but the tape player has room for {TAPE_CAP}.\n"
+    ay = None
+    cap = TAPE_CAP
+    if a.ay_music:
+        if not a.ay_player:
+            sys.exit("--ay-music needs --ay-player: the assembled AY player binary (e.g. Sergey Bulba's PTxPlay "
+                     "assembled for ZX, see README). It is not bundled.")
+        music = open(a.ay_music, "rb").read()
+        player_ay = open(a.ay_player, "rb").read()
+        pa = int(a.ay_player_addr, 0)
+        ma = int(a.ay_music_addr, 0) if a.ay_music_addr else pa + len(player_ay)
+        fmt = a.ay_format or ("pt3" if a.ay_music.lower().endswith(".pt3") else "pt2")
+        try:
+            off_init, off_play, off_mute, off_setup = (int(v) for v in a.ay_offsets.split(","))
+        except ValueError:
+            sys.exit("--ay-offsets must be INIT,PLAY,MUTE,SETUP offsets from the player start, e.g. 3,5,8,10 (SETUP -1 = none)")
+        setup = a.ay_setup if a.ay_setup is not None else (2 if fmt == "pt2" else 0) | (1 if a.ay_noloop else 0)
+        for name, lo, ln in (("AY player", pa, len(player_ay)), ("AY music", ma, len(music))):
+            if lo < TAPE_DATA + TAPE_HDR + 64 or lo + ln > ISR_STUB:
+                sys.exit(f"{name} at {lo:#06x}..{lo + ln - 1:#06x} must lie inside {TAPE_DATA + TAPE_HDR:#06x}..{ISR_STUB - 1:#06x} "
+                         f"(0xFDFD.. is the interrupt vector of the music build)")
+        if pa < ma + len(music) and ma < pa + len(player_ay):
+            sys.exit("the AY player and the music overlap; set --ay-music-addr (PTxPlay's variables follow its code)")
+        cap = min(pa, ma) - (TAPE_DATA + TAPE_HDR) - 6
+        ay = dict(player=player_ay, pa=pa, music=music, ma=ma, setup=setup & 255,
+                  init=pa + off_init, play=pa + off_play, mute=pa + off_mute,
+                  setupa=(pa + off_setup) if off_setup >= 0 else 0, fmt=fmt)
+    if len(stream) > cap:
+        sys.exit(f"the video needs {len(stream)} bytes but the tape player has room for {cap}"
+                 f"{' (the AY player and music take the memory above ' + hex(min(pa, ma)) + ')' if ay else ''}.\n"
                  f"Re-encode with --fit-tape (sizes frames to fit), or fewer frames (--duration), a lower --fps, "
-                 f"a smaller --size, or a smaller --frame-bytes / --bps.")
+                 f"a smaller --size, or a smaller --frame-bytes / --bps.{' With --fit-tape add --tape-bytes ' + str(cap) + '.' if ay else ''}")
 
-    flags = 1 if pic is not None else 0
+    flags = (1 if pic is not None else 0) | (2 if ay else 0)
     addr = 0x4000 + int(OFF[r0, c0])
     head = (bytes([k, flags]) + struct.pack("<H", len(stream)) +
-            bytes([a.border & 7, c1 - c0 + 1, r1 - r0 + 1, 0]) + struct.pack("<H", addr) + b"\0\0")
+            bytes([a.border & 7, c1 - c0 + 1, r1 - r0 + 1, ay["setup"] if ay else 0]) + struct.pack("<H", addr) +
+            (struct.pack("<HHHHH", ay["setupa"], ay["init"], ay["play"], ay["mute"], ay["ma"]) if ay else b"\0" * 10) +
+            b"\0" * 4)
+    assert len(head) == TAPE_HDR
     video = head + stream
     player = tape_player()
     lines = [b"\xfd" + _tnum(32767),                     # CLEAR 32767
              b"\xef\x22\x22\xaf",                        # LOAD ""CODE   (player)
              b"\xef\x22\x22\xaf"]                        # LOAD ""CODE   (video)
+    if ay: lines += [b"\xef\x22\x22\xaf", b"\xef\x22\x22\xaf"]      # LOAD ""CODE x2 (AY player, music)
     if pic is not None: lines.append(b"\xef\x22\x22\xaa")   # LOAD ""SCREEN$  (last: the loader's text can't touch it)
     lines.append(b"\xf9\xc0" + _tnum(32768))              # RANDOMIZE USR 32768
     prog = b"".join(_tline(10 * (i + 1), l) for i, l in enumerate(lines))
     tap = (_theader(0, "zxvideo", len(prog), 10, len(prog)) + _tblock(0xFF, prog) +
            _theader(3, "player", len(player), 0x8000, 0x8000) + _tblock(0xFF, player) +
            _theader(3, "video", len(video), TAPE_DATA, 0x8000) + _tblock(0xFF, video))
+    if ay:
+        tap += (_theader(3, "ayplayer", len(ay["player"]), ay["pa"], 0x8000) + _tblock(0xFF, ay["player"]) +
+                _theader(3, "music", len(ay["music"]), ay["ma"], 0x8000) + _tblock(0xFF, ay["music"]))
     if pic is not None:
         tap += _theader(3, "picture", len(pic), 0x4000, 0x8000) + _tblock(0xFF, pic)
     open(a.output, "wb").write(tap)
     frames = len(sizes)
     print(f"{a.output}: {frames} frames at {eff:g} fps = {frames / eff:.1f} s per loop, stream {len(stream)} B "
-          f"({TAPE_CAP - len(stream)} B free), tape {len(tap)} B | border {a.border & 7}, "
+          f"({cap - len(stream)} B free), tape {len(tap)} B | border {a.border & 7}, "
+          f"{'AY ' + ay['fmt'] + ' music ' + str(len(ay['music'])) + ' B at ' + hex(ay['ma']) + ', player at ' + hex(ay['pa']) + ', ' if ay else ''}"
           f"{'picture, ' if pic is not None else ''}cleared each loop: x {c0 * 8}..{c1 * 8 + 7}, y {r0}..{r1}", file=sys.stderr)
 
 
@@ -606,6 +644,9 @@ def main():
                    help="real bytes/s of the link (default baud/10); use the measured value for Fuse")
     e.add_argument("--fuse", action="store_true", help="preset for player_fuse*.tap (long fills allowed)")
     e.add_argument("--frame-bytes", type=int, default=0, help="bytes per frame (overrides --bps/--fps based budget)")
+    e.add_argument("--tape-bytes", type=int, default=0,
+                   help="with --fit-tape: stream bytes available (default: all RAM; smaller when AY music/player are added, "
+                        "see `tap` which prints the room left)")
     e.add_argument("--fit-tape", action="store_true",
                    help="for the `tap` command: choose the per-frame budget so the whole video fills the tape player's RAM")
     e.add_argument("--util", type=float, default=1.0, help="fraction of the line bandwidth to use")
@@ -648,6 +689,18 @@ def main():
                     help="border colour (0 black 1 blue 2 red 3 magenta 4 green 5 cyan 6 yellow 7 white)")
     tp.add_argument("--scr", help="background picture, a native ZX .scr (6912 B): shown around the video and kept "
                                   "intact; only the video area (or --clear-rect) is wiped on every loop")
+    tp.add_argument("--ay-music", metavar="FILE", help="AY module (.pt2 / .pt3) to play continuously, needs --ay-player "
+                    "and a 128K (or 48K + AY interface) Spectrum")
+    tp.add_argument("--ay-player", metavar="FILE", help="assembled AY player binary, e.g. Bulba's PTxPlay built for ZX "
+                    "(entry points: +3 INIT with HL = module, +5 PLAY every 1/50 s, +8 MUTE, SETUP byte at +10)")
+    tp.add_argument("--ay-player-addr", default="0xC000", help="address the player binary was assembled for (default 0xC000)")
+    tp.add_argument("--ay-music-addr", default="", help="where to load the module (default: right after the player binary, "
+                    "which for PTxPlay is where its variables end)")
+    tp.add_argument("--ay-format", choices=("pt2", "pt3"), help="module type (default: from the file extension, else pt2)")
+    tp.add_argument("--ay-noloop", action="store_true", help="play the music once instead of looping")
+    tp.add_argument("--ay-offsets", default="3,5,8,10", help="INIT,PLAY,MUTE,SETUP offsets from the player's start "
+                    "(default 3,5,8,10 = PTxPlay; SETUP -1 = player has none)")
+    tp.add_argument("--ay-setup", type=int, default=None, help="raw value for the player's SETUP byte (overrides --ay-format/--ay-noloop)")
     tp.add_argument("--clear-rect", metavar="X,Y,W,H",
                     help="screen area in pixels that is wiped on every loop (rounded out to 8-pixel cells; must "
                          "contain the video area). Default: the video area as stored in the .zxv, or the whole "
