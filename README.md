@@ -1,4 +1,4 @@
-# ZX Spectrum 48K video player over Interface 1 RS232
+# ZX Spectrum 48K video/audio converter and player (it could workover Interface 1 RS232)
 
 | file | what |
 |---|---|
