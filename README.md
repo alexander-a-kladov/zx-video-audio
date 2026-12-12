@@ -7,6 +7,7 @@
 | `player_hw.tap`, `player_hw_19200.tap` | player for a **real** Interface 1 + serial cable (bit-banged receiver, 9600 / 19200 baud) |
 | `player_fuse.asm` | **commented Z80 source of the Fuse video player** (build: `pasmo player_fuse.asm player_fuse.bin`, then `python3 mktap.py player_fuse.bin player_fuse.tap [19200]`) |
 | `mkptxplay.py` | helper that builds Bulba's PTxPlay (AY player) for ZX from the `PTxPlay.asm` you supply (needs sjasmplus) |
+| `credtest.py` | emulator test of the credits scroll (pixel-exact model, picture untouched, video restarts, music undisturbed) |
 | `aytest.py` | emulator test: AY registers of a music tape == a bare reference run of the player |
 | `player_tape.asm` | Z80 source of the stand-alone looping tape player (embedded in `zxvideo.py`) |
 | `player.asm`, `mktap.py` | `player.asm`: combined source incl. the real-hardware bit-banged receiver (`ROMIO`, `HANDSHAKE`, `BAUD` constants); `mktap.py`: loader-tap builder |
@@ -117,6 +118,31 @@ python3 zxvideo.py tap clip.zxv clip.tap --scr back.scr --clear-rect 32,24,192,1
   usually smaller than the same stream sent over the serial link. Old v1 `.zxv` files still work but are treated as
   full-screen video (re-encode to get the video area recorded).
 
+### Credits scroll (`tap --credits text.txt`)
+```
+python3 zxvideo.py tap clip.zxv clip.tap --scr back.scr --credits credits.txt
+```
+Pressing **C** on the Spectrum replaces the video with a movie-style **vertical scroll** of your text (an ASCII
+file), drawn with the **ROM's own BASIC font** (read through the `CHARS` system variable, so nothing is embedded),
+looping until **any key** is pressed; then the video restarts from its first frame. The music, if any, keeps playing,
+and `C` also works while the video is paused. Tapes built without `--credits` ignore `C`.
+
+* **Where:** in the clear rectangle (the video area; the whole screen when there is no picture), one character per
+  8-pixel cell, so a 136x80 video gives an 18-column, 10-line window. Attributes are left as they are (black on white,
+  or your picture's colours), and everything outside the window - the picture - is untouched.
+* **Text:** plain ASCII, one line per row. Long lines are word-wrapped to the window width (and over-long words are cut);
+  lines are centred (`--credits-align left` for left aligned); blank lines make gaps; tabs become 4 spaces; anything that
+  is not printable ASCII becomes `?`. The ROM font shows the backtick as a pound sign and `^` as an up arrow.
+* **Speed:** `--credits-speed N` = 50 Hz interrupts per pixel row (default 3, about 17 pixel rows per second); `tap` raises it
+  automatically if a big window (or music running at the same time) could not scroll that fast, and warns if you force it lower.
+* **Memory:** the text takes (lines x window width) bytes, right after the video; `tap` checks that everything still fits
+  (and, with music, below the AY player).
+* The credits are scrolled by copying the window up one pixel row per step, so the text moves smoothly; when the last line
+  has left the window the roll starts again from the top.
+* Checked in the emulator against an independent pixel model, over more than a full cycle including the wrap-around
+  (`credtest.py`): window, untouched picture and attributes, restart at frame 0, and (with AY music) the AY registers
+  identical to a bare reference run all the time.
+
 ### AY music in the video tape (PT2 / PT3, Sergey Bulba's player)
 ```
 python3 mkptxplay.py PTxPlay.asm ptxplay.bin                       # once: build the player (not bundled)
@@ -141,7 +167,7 @@ The tape then plays the module continuously, independent of the video: the music
   SETUP byte: `--ay-format pt2|pt3` (default: file extension, else pt2), `--ay-noloop` to play once.
 * **Memory:** the player (PTxPlay is about 2.6 KB with its variables) and the module are loaded at `--ay-player-addr`
   (default `0xC000`) and `--ay-music-addr` (default: right after the player binary, where its variables end).
-  Everything above `0xFDFD` is taken by the interrupt vector, and the video lives from `0x8318` up to the lowest AY
+  Everything above `0xFDFD` is taken by the interrupt vector, and the video lives from `0x8418` up to the lowest AY
   address, so **the music costs video space**: with the defaults the stream can be about 15 KB. `tap` prints the
   room that is left; `encode --fit-tape --tape-bytes N` sizes the frames to exactly fit. To get more room,
   assemble the player for a higher address (`mkptxplay.py --org 0xE000`) and pass `--ay-player-addr 0xE000`.

@@ -429,18 +429,23 @@ def cmd_test(a):
 
 
 # ---- stand-alone tape (no serial) ---------------------------------------------------------------
-TAPE_DATA = 0x8300
+TAPE_DATA = 0x8400
 TAPE_HDR = 24
 ISR_STUB = 0xFDFD                                  # music build: JP isr here, vector table 0xFE00..0xFF00
 TAPE_CAP = 0x10000 - TAPE_DATA - TAPE_HDR - 6     # stream bytes that fit after the 12-byte header
 _TAPE_PLAYER = (
-    "8+1z6oHZIuyB2THwgu1WOgCDMvCBOgSDMvOBKgKDERiDGSLugToBg+YBIAXNCIEYBs0Cgc0kgToBg8tPxHmB+wEYgyEAQBYA"
-    "CgO3+laAXxkKA3cjGPL+/ygy/sA4E/7gOBzmH1cKA18ZFgAKA3cjGNfmPzxfCgN3Ix0g+RjK5h/GAl8KA3cjHSD7GLw68IF2"
-    "PSD8zbSAOvKBtygDdhj0Ku6Bt+1CIAbNJIEBGIMhAEAWABiUxdXlPn/b/i/mEU8++9v+L+YBB7FPOvGBL6FfeTLxgctDKAg6"
-    "8oHuATLygctLwlaBy2MoCzrzgTzmBzLzgdP+y0MoBzrygbfEsIHh0cHJOvOB0/7JIQBAEQFAAf8XNgDtsCEAWBEBWAH/AjY4"
-    "7bAY3ioIgzoGg0fF5ToFg08GADYADSgFVF0c7bDhwc1HgRDnFgDJJHzmB8B9xiBv2HzWCGfJ8zoBg8tPKAwqEIPNr4HtVj4/"
-    "7Uc+B9P+2Srsgdnte+qB+8kqCoN8tSgEOgeDdyoSg+1bDIPNrYEhAP4RAf4BAAE2/e2wPsMy/f0hv4Ei/v0+/u1H7V7J1cnp"
-    "OgGDy0/I8yoQg82vgfvJ9cXV5d3l/eXZCPXF1eU68oG3IAYqDoPNr4Hh0cHxCNn94d3h4dHB8fvtTQAAAAAAAAAAAAc="
+    "8+1zMoPZIjSD2THwg+1WOgCEMjiDOgSEMjuDKgKEERiEGSI2gzoBhOYBIAXNL4EYBs0pgc1LgToBhMtPxLCC+wEYhCEAQBYA"
+    "CgO3+laAXxkKA3cjGPL+/ygy/sA4E/7gOBzmH1cKA18ZFgAKA3cjGNfmPzxfCgN3Ix0g+RjK5h/GAl8KA3cjHSD7GLw6OIN2"
+    "PSD8zcKAOiGDtygIzaCBARiEGBc6OoO3KAN2GOYqNoO37UIgBs1LgQEYhCEAQBYAGIbF1eU+f9v+L+YRTz772/4v5gEHsU8+"
+    "/tv+L+YIsU86OYMvoV95MjmDy0MoCDo6g+4BMjqDy0vCfYHLYygLOjuDPOYHMjuD0/7LWygMOgGEy1coBT4BMiGDy0MoBzo6"
+    "g7fE54Lh0cHJOjuD0/7JIQBAEQFAAf8XNgDtsCEAWBEBWAH/AjY47bAY3ioIhDoGhEfF5ToFhE8GADYADSgFVF0c7bDhwc1u"
+    "gRDnFgDJJHzmB8B9xiBv2HzWCGfJ8zoBhMtPKAwqEITN5oLtVj4/7Uc+B9P+2So0g9ntezKD+8nNFYKvMjqDMiGDzUuBKhSE"
+    "XiNWI34yIoMjIyIkg+spKSkiJoM6BoRfFgAZIiiDKjZcEQABGSIqgyEAACIsgzoig3Y9IPyv2/7mH/4fICHNIIIiLoPNQIIq"
+    "LIMjIiyD7Vsog7ftUjjXIQAAIiyDGM/NFYLDS4Gv2/7mH/4fyHYY9SoIhDoGhD3IR8XlzW6BVF3h1ToFhE8GAOvtsOHBEOrJ"
+    "KiyD7Vsmg7ftUjBXKiyDfeYHXxYAKiqDGSIwgyosg8s8yx3LPMsdyzzLHeshAAA6BYRHGRD97VskgxntWy6D7UswgzoFhDIj"
+    "g34j5dYgbyYAKSkpCX4SE+E6I4M9MiODIOfJKi6DOgWERzYAIxD7ySoKhHy1KAQ6B4R3KhKE7VsMhM3kgiEA/hEB/gEAATb9"
+    "7bA+wzL9/SH2giL+/T7+7UftXsnVyek6AYTLT8jzKhCEzeaC+8n1xdXl3eX95dkI9cXV5To6g7cgBioOhM3mguHRwfEI2f3h"
+    "3eHh0cHx++1NAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAH"
 )
 
 
@@ -483,6 +488,37 @@ def cell_rect_mask(cx0, cx1, y0, y1):
     m = np.zeros(CELLS, bool)
     m[OFF[y0:y1 + 1, cx0:cx1 + 1]] = True
     return m
+
+
+def make_credits(path, cells, rows, align, speed, music):
+    """ASCII text file -> credits block: u16 lines, u8 speed, 0, then lines x `cells` characters, centred or
+    left aligned. Long lines are word-wrapped to the width of the clear rectangle (one character per cell)."""
+    import textwrap
+    try:
+        raw = open(path, "rb").read()
+    except OSError as e:
+        sys.exit(f"cannot read the credits file: {e}")
+    text = raw.decode("ascii", errors="replace").replace("\r\n", "\n").replace("\r", "\n").expandtabs(4)
+    lines = []
+    for ln in text.split("\n"):
+        ln = "".join(ch if 32 <= ord(ch) < 127 else ("?" if ord(ch) > 127 or ch == "\ufffd" else " ") for ch in ln).rstrip()
+        parts = textwrap.wrap(ln, width=cells, break_long_words=True, break_on_hyphens=False,
+                              replace_whitespace=False, drop_whitespace=True) or [""]
+        lines += parts
+    while lines and not lines[-1]: lines.pop()
+    if not lines: sys.exit(f"{path}: no text")
+    if len(lines) > 4000: sys.exit(f"{path}: {len(lines)} lines is too many")
+    pad = (lambda t: t.center(cells)) if align == "center" else (lambda t: t.ljust(cells))
+    body = "".join(pad(t) for t in lines).encode("ascii")
+    # time needed per scrolled pixel row: move (rows-1) rows of `cells` bytes, then draw one row of text
+    cost = (rows - 1) * (21 * cells + 75) + cells * 110 + 3000
+    need = -(-int(cost * (1.45 if music else 1.15)) // 69888)
+    spd = speed if speed else max(3, need)
+    if spd < need:
+        print(f"note: --credits-speed {spd} is faster than this window can scroll ({need} interrupts per pixel "
+              f"row needed{' with music' if music else ''}): the scroll will stutter", file=sys.stderr)
+    if not 1 <= spd <= 255: sys.exit("--credits-speed must be 1..255")
+    return struct.pack("<HBB", len(lines), spd, 0) + body, len(lines), spd
 
 
 def cmd_tap(a):
@@ -571,18 +607,29 @@ def cmd_tap(a):
                  f"Re-encode with --fit-tape (sizes frames to fit), or fewer frames (--duration), a lower --fps, "
                  f"a smaller --size, or a smaller --frame-bytes / --bps.{' With --fit-tape add --tape-bytes ' + str(cap) + '.' if ay else ''}")
 
-    flags = (1 if pic is not None else 0) | (2 if ay else 0)
+    credits = None
+    if a.credits:
+        credits, n_lines, c_speed = make_credits(a.credits, c1 - c0 + 1, r1 - r0 + 1, a.credits_align,
+                                                 a.credits_speed, bool(ay))
+        if len(stream) + len(credits) > cap:
+            room = cap - len(credits)
+            hint = (f"make the video smaller (encode with --fit-tape --tape-bytes {room})" if room > 1000 else
+                    f"shorten the credits: they alone ({len(credits)} B) leave only {max(room, 0)} B for the video")
+            sys.exit(f"the video ({len(stream)} B) and the credits ({len(credits)} B) need {len(stream) + len(credits)} bytes "
+                     f"but there is room for {cap}.\n{hint[0].upper() + hint[1:]}.")
+    flags = (1 if pic is not None else 0) | (2 if ay else 0) | (4 if credits else 0)
     addr = 0x4000 + int(OFF[r0, c0])
     head = (bytes([k, flags]) + struct.pack("<H", len(stream)) +
             bytes([a.border & 7, c1 - c0 + 1, r1 - r0 + 1, ay["setup"] if ay else 0]) + struct.pack("<H", addr) +
             (struct.pack("<HHHHH", ay["setupa"], ay["init"], ay["play"], ay["mute"], ay["ma"]) if ay else b"\0" * 10) +
-            b"\0" * 4)
+            struct.pack("<H", TAPE_DATA + TAPE_HDR + len(stream) if credits else 0) + b"\0\0")
     assert len(head) == TAPE_HDR
     video = head + stream
     player = tape_player()
     lines = [b"\xfd" + _tnum(32767),                     # CLEAR 32767
              b"\xef\x22\x22\xaf",                        # LOAD ""CODE   (player)
              b"\xef\x22\x22\xaf"]                        # LOAD ""CODE   (video)
+    if credits: lines.append(b"\xef\x22\x22\xaf")                # LOAD ""CODE   (credits text)
     if ay: lines += [b"\xef\x22\x22\xaf", b"\xef\x22\x22\xaf"]      # LOAD ""CODE x2 (AY player, music)
     if pic is not None: lines.append(b"\xef\x22\x22\xaa")   # LOAD ""SCREEN$  (last: the loader's text can't touch it)
     lines.append(b"\xf9\xc0" + _tnum(32768))              # RANDOMIZE USR 32768
@@ -590,6 +637,8 @@ def cmd_tap(a):
     tap = (_theader(0, "zxvideo", len(prog), 10, len(prog)) + _tblock(0xFF, prog) +
            _theader(3, "player", len(player), 0x8000, 0x8000) + _tblock(0xFF, player) +
            _theader(3, "video", len(video), TAPE_DATA, 0x8000) + _tblock(0xFF, video))
+    if credits:
+        tap += _theader(3, "credits", len(credits), TAPE_DATA + TAPE_HDR + len(stream), 0x8000) + _tblock(0xFF, credits)
     if ay:
         tap += (_theader(3, "ayplayer", len(ay["player"]), ay["pa"], 0x8000) + _tblock(0xFF, ay["player"]) +
                 _theader(3, "music", len(ay["music"]), ay["ma"], 0x8000) + _tblock(0xFF, ay["music"]))
@@ -599,6 +648,7 @@ def cmd_tap(a):
     frames = len(sizes)
     print(f"{a.output}: {frames} frames at {eff:g} fps = {frames / eff:.1f} s per loop, stream {len(stream)} B "
           f"({cap - len(stream)} B free), tape {len(tap)} B | border {a.border & 7}, "
+          f"{'credits ' + str(n_lines) + ' lines, speed ' + str(c_speed) + ', ' if credits else ''}"
           f"{'AY ' + ay['fmt'] + ' music ' + str(len(ay['music'])) + ' B at ' + hex(ay['ma']) + ', player at ' + hex(ay['pa']) + ', ' if ay else ''}"
           f"{'picture, ' if pic is not None else ''}cleared each loop: x {c0 * 8}..{c1 * 8 + 7}, y {r0}..{r1}", file=sys.stderr)
 
@@ -701,6 +751,12 @@ def main():
     tp.add_argument("--ay-offsets", default="3,5,8,10", help="INIT,PLAY,MUTE,SETUP offsets from the player's start "
                     "(default 3,5,8,10 = PTxPlay; SETUP -1 = player has none)")
     tp.add_argument("--ay-setup", type=int, default=None, help="raw value for the player's SETUP byte (overrides --ay-format/--ay-noloop)")
+    tp.add_argument("--credits", metavar="TEXT.txt", help="ASCII text shown as a movie-style vertical scroll, in the "
+                    "clear rectangle and with the BASIC ROM font, when key C is pressed; any key then brings the video "
+                    "back from its first frame. Lines are word-wrapped to the window width (one character per 8 pixels) and centred")
+    tp.add_argument("--credits-align", choices=("center", "left"), default="center")
+    tp.add_argument("--credits-speed", type=int, default=0, metavar="N",
+                    help="50 Hz interrupts per scrolled pixel row (default: 3, or more if the window is large)")
     tp.add_argument("--clear-rect", metavar="X,Y,W,H",
                     help="screen area in pixels that is wiped on every loop (rounded out to 8-pixel cells; must "
                          "contain the video area). Default: the video area as stored in the .zxv, or the whole "
