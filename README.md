@@ -1,4 +1,4 @@
-# ZX Spectrum 48K video/audio converter and player (it could workover Interface 1 RS232)
+# ZX Spectrum 48K video player over Interface 1 RS232
 
 | file | what |
 |---|---|
@@ -7,6 +7,8 @@
 | `player_hw.tap`, `player_hw_19200.tap` | player for a **real** Interface 1 + serial cable (bit-banged receiver, 9600 / 19200 baud) |
 | `player_fuse.asm` | **commented Z80 source of the Fuse video player** (build: `pasmo player_fuse.asm player_fuse.bin`, then `python3 mktap.py player_fuse.bin player_fuse.tap [19200]`) |
 | `mkptxplay.py` | helper that builds Bulba's PTxPlay (AY player) for ZX from the `PTxPlay.asm` you supply (needs sjasmplus) |
+| `mkfont.py`, `demo_font.fnt` | turn any TrueType font into a greetings font file (and a sample result) |
+| `audiotest.py`, `postcardtest.py` | emulator tests of the beeper player: bit-exact timing, key taps, the postcard pages and push effect |
 | `credtest.py` | emulator test of the credits scroll (pixel-exact model, picture untouched, video restarts, music undisturbed) |
 | `aytest.py` | emulator test: AY registers of a music tape == a bare reference run of the player |
 | `player_tape.asm` | Z80 source of the stand-alone looping tape player (embedded in `zxvideo.py`) |
@@ -193,17 +195,58 @@ fuse-gtk --machine 48 --interface1 --no-rs232-handshake --rs232-rx /tmp/zx_rx \
          --rs232-tx /dev/null --auto-load --tape player_audio_serial_19200.tap
 python3 zxaudio.py send song.zxa --out /tmp/zx_rx           # after pressing a key on the Spectrum
 ```
-Capacity vs quality: ~15 s at 16.5 kHz, ~7 s at 33 kHz, ~21 s at 12 kHz (`--rate`; the
-available rates are 3.5e6/(36+16n), the encoder picks the nearest and keeps the pitch exact).
+Capacity vs quality: ~15 s at 16.5 kHz, ~9.5 s at the maximum 26.5 kHz, ~21 s at 12 kHz (`--rate`; the
+available rates are 3.5e6/(36+16n) with n >= 6, the encoder picks the nearest and keeps the pitch exact).
 Expect telephone-like sound: speech and simple music are fine, dense music is noisy.
-Keys: any key stops playback; then SPACE = play again, Q = quit to BASIC.
-`audioplayer.asm` is the player source (`SERIAL=0` tape, `SERIAL=1` RS232 download);
+
+**Keys** (plain tape / `--scr` / serial builds): `SPACE` or `R` **restart the sound** (also while it plays, and after it has ended),
+`Q` quits to BASIC, any other key stops the sound (then SPACE restarts it). The player now tests the keyboard **after every
+byte** (about every 0.5 ms at 16 kHz) with no change to the sample timing (every bit period is still exactly 36+16n T-states -
+the extra instructions are absorbed into the last bit's delay), then waits for the key to be released and settle. Before, it only
+looked once per 256-byte page (~128 ms), so a normal tap often fell between two checks: in the emulator the old build reacted to
+1 of 24 random 10 ms taps, the new one to 24 of 24 (also 3 ms taps, and at the fastest rate). A held key restarts only once.
+Because of that test the playback rate is limited to n >= 6 (26.5 kHz); `.zxa` files made for a higher rate must be re-encoded.
+(On real hardware each keyboard read is a ULA port access and may add a few T-states of contention jitter once per byte; that was
+not measurable here and should be inaudible, but I could not test it on a real machine.)
+`audioplayer.asm` is the player source (`SERIAL=1` RS232 download, `NOBANNER=1` picture build, `GREET=1` postcard build);
 the prebuilt `audio_player_*.bin` are what `zxaudio.py tap` and `mktap.py` embed.
 
 ### Picture while playing (`tap --scr cover.scr`)
 A standard 6912-byte `.scr` (a 6144-byte bitmap-only file is accepted too) is loaded straight into
 screen RAM, so it costs the song no memory. In this mode the player prints no help text and starts
-playing as soon as loading finishes (any key stops, then SPACE = again, Q = quit, as before).
+playing as soon as loading finishes (keys as above).
 By default the picture is the *last* tape block, so the tape loader's "Bytes:" messages cannot
 overprint it; `--scr-first` loads it first so it is visible while the tape loads, at the price of
 those messages overprinting its bottom two rows.
+
+### Postcard: a second page with greetings (`tap --greetings text.txt`)
+```
+python3 zxaudio.py tap song.zxa card.tap --scr cover.scr --greetings greetings.txt
+python3 zxaudio.py tap song.zxa card.tap --scr cover.scr --greetings greetings.txt --greetings-font myfont.fnt \
+        --greetings-ink 2 --greetings-paper 6 --greetings-frame 1
+```
+Page 1 is the cover (your `.scr`, or a blank screen) and the music plays on it, starting by itself. **SPACE** flips to page 2, the
+greetings "postcard": a coloured frame and your text, centred. The change is a screen effect: the current page is **pushed up and
+out of the screen one character row at a time while the other page rises into it** (the music is silent during the effect, since the
+beeper loop needs the whole CPU). SPACE again pushes the cover back in and the **music restarts from the beginning** each time you
+return to it. On the cover page `R` restarts the music without flipping, `Q` quits anywhere, any other key stops the music.
+
+* **Text:** plain ASCII, word-wrapped to 28 characters, at most 20 lines (blank lines make gaps), centred or `--greetings-align left`,
+  and centred vertically. Non-printable / non-ASCII characters become `?`.
+* **Font:** by default the ROM's own BASIC font (read through the `CHARS` system variable, nothing embedded). `--greetings-font FILE`
+  embeds your own: a raw "sprite file of letters", 8 bytes per glyph (one byte per pixel row, top row first, most significant bit =
+  leftmost pixel; the ROM font layout), **768 bytes = characters 32..127** (1024 = 0..127 and 2048 = 0..255 are accepted too).
+  `mkfont.py font.ttf out.fnt [--size 8 --dx 0 --dy 0 --show "Hello"]` makes one from any TrueType font (pixel fonts such as
+  "Press Start 2P" come out perfectly at 8; `demo_font.fnt` is a sample made from DejaVu Sans Mono Bold with `--size 10 --dy -2`).
+* **Colours:** `--greetings-ink/-paper/-frame` 0-7 (default black on white with a blue frame), `--greetings-bright 0|1`.
+* **Memory:** the cover is kept in a 6912-byte buffer (the player copies it to the screen at start and for every return), the
+  greetings take about 200 bytes (plus 768 with an own font) and the player grows to 940 bytes, so the audio loses about 7.5 KB:
+  roughly 11 s at 16.5 kHz instead of 15 s. `tap` says exactly how much fits; `--fit-audio` cuts the audio to fit, or re-encode
+  with `encode --max-pages N` / a shorter `--seconds`.
+* The same screen effect is used in both directions; the colours move with the page in whole character rows, so there is no
+  colour clash while it slides.
+* Checked in the emulator (`postcardtest.py card.tap`): all 24 intermediate screens of both transitions equal an independent model
+  (a tall image of the two pages with a window sliding over it, pixels and attributes), the greetings page and the restored cover are
+  exact, the music is silent while on page 2 and the second playback is the whole audio from bit 0, Q quits. Not checked: how the
+  effect looks and feels on a real screen (each step takes about two frames), and the font through the real ROM: the emulator has
+  no ROM, so the BASIC-font path was tested with a stand-in font placed where `CHARS` points.

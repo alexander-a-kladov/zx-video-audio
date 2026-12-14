@@ -32,7 +32,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 def period(n): return 36 + 16 * n
 def rate_of(n): return CLOCK / period(n)
-def n_for(rate): return max(3, round((CLOCK / rate - 36) / 16))
+MIN_N = 6                               # the player tests the keyboard after every byte, which needs n >= 6 (<= 26.5 kHz)
+def n_for(rate): return max(MIN_N, round((CLOCK / rate - 36) / 16))
 
 
 def decode_audio(path, fs, start, seconds, bw):
@@ -69,9 +70,10 @@ def sigma_delta(x, order):
 
 def cmd_encode(a):
     n = a.n or n_for(a.rate)
+    if n < MIN_N: sys.exit(f"--n must be at least {MIN_N} (the player checks the keyboard after every byte: max {rate_of(MIN_N):.0f} bit/s)")
     fs = rate_of(n)
     bw = a.bandwidth or min(4000.0, fs * 0.22)
-    max_bytes = MAX_PAGES * 256
+    max_bytes = (a.max_pages or MAX_PAGES) * 256
     max_seconds = max_bytes * 8 / fs
     x = decode_audio(a.input, fs, a.start, a.seconds, bw)
     if len(x) == 0: sys.exit("no audio decoded")
@@ -126,29 +128,49 @@ def cmd_preview(a):
 # ---- embedded Z80 players (assembled from audioplayer.asm; the file next to the script wins if present)
 _PLAYERS = {
     "tape": (
-        "7XMNgdkiD4HZMfCDza8NPgLNARYREoEatygE1xMY+M0Dga/b/uYf/h8o980DgfM6BIQyZoAyc4AygIAyjYAymoAyp4AytIDW"
-        "AjLBgDoFhFc6BoQyEYEhEIROIwYAywGf5hCy0/4eAB0g/csBn+YQstP+HgAdIP3LAZ/mELLT/h4AHSD9ywGf5hCy0/4eAB0g"
-        "/csBn+YQstP+HgAdIP3LAZ/mELLT/h4AHSD9ywGf5hCy0/4eAB0g/csBn+YQstP+HgAdIP35TiMQkzoRgT0yEYEoCa/b/uYf"
-        "/h8ogTHwg6/T/s0DgT5/2/4f0i6APvvb/h848dkqD4HZ7XsNgT4H0/77ya/b/uYf/h8g98kAAAAAABYBAVpYIEJFRVBFUiBB"
-        "VURJTyBQTEFZRVIWBAFQcmVzcyBhbnkga2V5IHRvIHBsYXkWCwFBbnkga2V5IHN0b3BzIHBsYXliYWNrLhYMAVRoZW4gU1BB"
-        "Q0UgPSBhZ2FpbiwgUSA9IHF1aXQA"
+        "wwWAAADtc32B2SJ/gdkx8IPNrw0+As0BFhGCgRq3KATXExj4zWOAr9v+9uA8KPjNY4DNfID+Aspugf4EKB/+ASgbzWOAPn/b"
+        "/h8wET772/5P5gHKboF55ggoAhjozWOAwzKAr9v+9uA8IPgB9AELeLEg+6/b/vbgPCDoyfM6BIQytIAywYAyzoAy24Ay6IAy"
+        "9YAyAoHWBTIPgToFhFc6BoQygYEhEIROIwYAywGf5hCy0/4eAB0g/csBn+YQstP+HgAdIP3LAZ/mELLT/h4AHSD9ywGf5hCy"
+        "0/4eAB0g/csBn+YQstP+HgAdIP3LAZ/mELLT/h4AHSD9ywGf5hCy0/4eAB0g/csBn+YQstP+HgAdIP1+fn5OI6/b/vbgPCAQ"
+        "EIk6gYE9MoGBIIB60/6vyR4oHSD9Pn/b/uYBKBk++9v+X+YBKBZ75ggoF6/b/vbgPCAVwyCBetP+PgHJetP+PgLJetP+PgTJ"
+        "etP+PgPJ+z4H0/7ZKn+B2e17fYHJAAAAAAAWAQFaWCBCRUVQRVIgQVVESU8gUExBWUVSFgQBUHJlc3MgYW55IGtleSB0byBw"
+        "bGF5FgsBV2hpbGUgcGxheWluZzoWDANTUEFDRSAvIFIgIHBsYXkgYWdhaW4WDQNvdGhlciBrZXkgIHN0b3AWDgNRICAgICAg"
+        "ICAgIHF1aXQgdG8gQkFTSUMA"
     ),
     "tape_scr": (
-        "7XPugNki8IDZMfCDzeSA8zoEhDJHgDJUgDJhgDJugDJ7gDKIgDKVgNYCMqKAOgWEVzoGhDLygCEQhE4jBgDLAZ/mELLT/h4A"
-        "HSD9ywGf5hCy0/4eAB0g/csBn+YQstP+HgAdIP3LAZ/mELLT/h4AHSD9ywGf5hCy0/4eAB0g/csBn+YQstP+HgAdIP3LAZ/m"
-        "ELLT/h4AHSD9ywGf5hCy0/4eAB0g/flOIxCTOvKAPTLygCgJr9v+5h/+HyiBMfCDr9P+zeSAPn/b/h/SD4A++9v+Hzjx2Srw"
-        "gNnte+6APgfT/vvJr9v+5h/+HyD3yQAAAAAAFgEBWlggQkVFUEVSIEFVRElPIFBMQVlFUhYEAVByZXNzIGFueSBrZXkgdG8g"
-        "cGxheRYLAUFueSBrZXkgc3RvcHMgcGxheWJhY2suFgwBVGhlbiBTUEFDRSA9IGFnYWluLCBRID0gcXVpdAA="
+        "wwWAAADtc1+B2SJhgdkx8IPNRYDNXoD+AspQgf4EKB/+ASgbzUWAPn/b/h8wET772/5P5gHKUIF55ggoAhjozUWAwxSAr9v+"
+        "9uA8IPgB9AELeLEg+6/b/vbgPCDoyfM6BIQyloAyo4AysIAyvYAyyoAy14Ay5IDWBTLxgDoFhFc6BoQyY4EhEIROIwYAywGf"
+        "5hCy0/4eAB0g/csBn+YQstP+HgAdIP3LAZ/mELLT/h4AHSD9ywGf5hCy0/4eAB0g/csBn+YQstP+HgAdIP3LAZ/mELLT/h4A"
+        "HSD9ywGf5hCy0/4eAB0g/csBn+YQstP+HgAdIP1+fn5OI6/b/vbgPCAQEIk6Y4E9MmOBIIB60/6vyR4oHSD9Pn/b/uYBKBk+"
+        "+9v+X+YBKBZ75ggoF6/b/vbgPCAVwwKBetP+PgHJetP+PgLJetP+PgTJetP+PgPJ+z4H0/7ZKmGB2e17X4HJAAAAAAA="
     ),
     "serial": (
-        "7XNdgdkiX4HZMfCDza8NPgLNARYRYoEatygE1xMY+M0Lga/b/uYf/h8o9z4EzQEWzRWBzQuB8zoEhDJugDJ7gDKIgDKVgDKi"
-        "gDKvgDK8gNYCMsmAOgWEVzoGhDJhgSEQhE4jBgDLAZ/mELLT/h4AHSD9ywGf5hCy0/4eAB0g/csBn+YQstP+HgAdIP3LAZ/m"
-        "ELLT/h4AHSD9ywGf5hCy0/4eAB0g/csBn+YQstP+HgAdIP3LAZ/mELLT/h4AHSD9ywGf5hCy0/4eAB0g/flOIxCTOmGBPTJh"
-        "gSgJr9v+5h/+HyiBMfCDr9P+zQuBPn/b/h/SNoA++9v+Hzjx2Spfgdnte12BPgfT/vvJr9v+5h/+HyD3ySEAhAEQAM0kgToG"
-        "hEcOAM07gXcjfbcgBXzmB9P+C3ixIO2v0/7JxdXlzU6B/gEgBc1OgdaA4dHByc3mFfPYPvvb/h849MP8gAAAAAAAFgEBWlgg"
-        "QkVFUEVSIEFVRElPIFBMQVlFUhYEATEuIFByZXNzIGFueSBrZXkgSEVSRRYGATIuIFN0YXJ0IHRoZSBzZW5kZXIgb24gdGhl"
-        "IGhvc3QWCAEoYm9yZGVyIHN0cmlwZXMgPSBkb3dubG9hZGluZykWCwFBbnkga2V5IHN0b3BzIHBsYXliYWNrLhYMAVRoZW4g"
-        "U1BBQ0UgPSBhZ2FpbiwgUSA9IHF1aXQA"
+        "wwWAAADtc82B2SLPgdkx8IPNrw0+As0BFhHSgRq3KATXExj4zWuAr9v+9uA8KPg+BM0BFs2Fgc1rgM2EgP4CynaB/gQoH/4B"
+        "KBvNa4A+f9v+HzARPvvb/k/mAcp2gXnmCCgCGOjNa4DDOoCv2/724Dwg+AH0AQt4sSD7r9v+9uA8IOjJ8zoEhDK8gDLJgDLW"
+        "gDLjgDLwgDL9gDIKgdYFMheBOgWEVzoGhDLRgSEQhE4jBgDLAZ/mELLT/h4AHSD9ywGf5hCy0/4eAB0g/csBn+YQstP+HgAd"
+        "IP3LAZ/mELLT/h4AHSD9ywGf5hCy0/4eAB0g/csBn+YQstP+HgAdIP3LAZ/mELLT/h4AHSD9ywGf5hCy0/4eAB0g/X5+fk4j"
+        "r9v+9uA8IBAQiTrRgT0y0YEggHrT/q/JHigdIP0+f9v+5gEoGT772/5f5gEoFnvmCCgXr9v+9uA8IBXDKIF60/4+Acl60/4+"
+        "Asl60/4+BMl60/4+A8n7PgfT/tkqz4HZ7XvNgckhAIQBEADNlIE6BoRHDgDNq4F3I323IAV85gfT/gt4sSDtr9P+ycXV5c2+"
+        "gf4BIAXNvoHWgOHRwcnN5hXz2D772/4fOPTDdoEAAAAAABYBAVpYIEJFRVBFUiBBVURJTyBQTEFZRVIWBAExLiBQcmVzcyBh"
+        "bnkga2V5IEhFUkUWBgEyLiBTdGFydCB0aGUgc2VuZGVyIG9uIHRoZSBob3N0FggBKGJvcmRlciBzdHJpcGVzID0gZG93bmxv"
+        "YWRpbmcpFgsBV2hpbGUgcGxheWluZzoWDANTUEFDRSAvIFIgIHBsYXkgYWdhaW4WDQNvdGhlciBrZXkgIHN0b3AWDgNRICAg"
+        "ICAgICAgIHF1aXQgdG8gQkFTSUMA"
+    ),
+    "tape_greet": (
+        "wwWAAADtc6aD2SKog9kxcIfNh4E6BYjT/s1tgM2GgP4CyniB/gQoP/4BKBvNbYA+f9v+HzARPvvb/k/mAcp4gXnmCCgiGOjN"
+        "bYCvzRGCPn/b/h8wCj772/4f0niBGO/NbYA+Ac0Rgs1tgMMcgK/b/vbgPCD4AfQBC3ixIPuv2/724Dwg6MnzOgSIMr6AMsuA"
+        "MtiAMuWAMvKAMv+AMgyB1gUyGYE6BYhXOgaIMqqDIRCITiMGAMsBn+YQstP+HgAdIP3LAZ/mELLT/h4AHSD9ywGf5hCy0/4e"
+        "AB0g/csBn+YQstP+HgAdIP3LAZ/mELLT/h4AHSD9ywGf5hCy0/4eAB0g/csBn+YQstP+HgAdIP3LAZ/mELLT/h4AHSD9fn5+"
+        "TiOv2/724DwgEBCJOqqDPTKqgyCAetP+r8keKB0g/T5/2/7mASgZPvvb/l/mASgWe+YIKBev2/724DwgFcMqgXrT/j4ByXrT"
+        "/j4CyXrT/j4EyXrT/j4Dyfs+B9P+2Sqog9nte6aDySoDgH4ylYMjRiN+I4eHh7BXfiOHh4ewX37mAQ8PT3qxMpaDe7Eyl4Mq"
+        "A4AREAAZOpWDy0coCSKegxEAAxkYDOUqNlwRAAEZIp6D4SKggyoDgBEKABleI1btU6KDOpWDy08oDCqigxEAQAEAG+2wySEA"
+        "QBEBQAH/FzYA7bAhAFgRAVgB/wI2OO2wyTKZg68ymIP7zS2CzV+CdjqYgzwymIP+GCDu88khAEAGGMXlVF0BIAAJAeAA7bDh"
+        "5XzGCP5YMAZnASAA7bDhJMEQ3yEgWBEAWAHgAu2wyTqZg7fK3YI6lYPLTyhIKqKDOpiD5hiEZzqYg+YHDw8PhW8wASQR4FAG"
+        "CMXl1QEgAO2w0eHBJBQQ8TqYg28mACkpKSkp7VuigxkRABgZEeBaASAA7bDJzcaCIeBaEeFaNjgBHwDtsMkh4FAGCMXlVF0c"
+        "NgABHwDtsOHBJBDvySHgWhHhWjqYg7coGP4XKBQ6loN3AR8A7bA6l4My4Foy/1oYCTqXg3cBHwDtsM3GgioDgBEGABlOOpiD"
+        "kdgymoMjI0a40CoDgBEHABl+MpuDKgOAEQUAGX4ynIMhAAA6moO3KApHOpuDXxYAGRD97VuggxkipIOvMp2DKqSDOp2DxlBX"
+        "OpyDxuBfOpuDR34j5dYgbyYAKSkp1e1bnoMZOp2DXxYAGX7REhPhEOE6nYM8Mp2D/gggw8kAAAAAAAAAAAAAAAAAAAAAAAAA"
+        "AAAA"
     ),
 }
 
@@ -184,30 +206,115 @@ def load_scr(path):
     return d
 
 
+def load_font(path):
+    """A font file = 8 bytes per glyph, one byte per pixel row, top row first (the ZX / .ch8 layout).
+    768 bytes = characters 32..127; 1024 = characters 0..127; 2048 = characters 0..255."""
+    try:
+        d = open(path, "rb").read()
+    except OSError as e:
+        sys.exit(f"cannot read the font file: {e}")
+    if len(d) == 768: return d
+    if len(d) in (1024, 2048): return d[256:1024]
+    sys.exit(f"{path}: a font file must be 768 bytes (characters 32..127), 1024 (0..127) or 2048 (0..255) - got {len(d)}")
+
+
+GREET_COLS, GREET_ROWS = 28, 20          # text area of the postcard: cells 2..29 x rows 2..21 (the frame is the outer ring)
+
+
+def make_greetings(path, align, ink, paper, frame, bright, font, cover_addr):
+    import textwrap
+    try:
+        raw = open(path, "rb").read()
+    except OSError as e:
+        sys.exit(f"cannot read the greetings file: {e}")
+    text = raw.decode("ascii", errors="replace").replace("\r\n", "\n").replace("\r", "\n").expandtabs(4)
+    lines = []
+    for ln in text.split("\n"):
+        ln = "".join(ch if 32 <= ord(ch) < 127 else ("?" if ord(ch) > 127 or ch == "\ufffd" else " ") for ch in ln).rstrip()
+        lines += textwrap.wrap(ln, width=GREET_COLS, break_long_words=True, break_on_hyphens=False,
+                               replace_whitespace=False, drop_whitespace=True) or [""]
+    while lines and not lines[0]: lines.pop(0)
+    while lines and not lines[-1]: lines.pop()
+    if not lines: sys.exit(f"{path}: no text")
+    if len(lines) > GREET_ROWS:
+        sys.exit(f"{path}: {len(lines)} lines after wrapping, the postcard holds {GREET_ROWS} (lines are {GREET_COLS} characters wide)")
+    w = max(len(t) for t in lines)
+    pad = (lambda t: t.center(w)) if align == "center" else (lambda t: t.ljust(w))
+    body = "".join(pad(t) for t in lines).encode("ascii")
+    x0 = 2 + (GREET_COLS - w) // 2
+    y0 = 2 + (GREET_ROWS - len(lines)) // 2
+    flags = (1 if font else 0) | (2 if cover_addr else 0)
+    head = struct.pack("<BBBBBBBBBBHxxxx", flags, ink, paper, frame, bright, x0, y0, w, len(lines), 0, cover_addr)
+    assert len(head) == 16
+    return head + (font or b"") + body, len(lines)
+
+
 def cmd_tap(a):
     n, border, pages, rate, dur, stream, raw = read_zxa(a.input)
+    if n < MIN_N:
+        sys.exit(f"{a.input} was made with n={n}; the player now needs n >= {MIN_N} (it tests the keyboard after every byte). "
+                 f"Re-encode with --rate {int(rate_of(MIN_N))} or lower.")
     scr = load_scr(a.scr) if a.scr else None
-    player = player_bin("tape_scr" if scr else "tape")
     audio = raw[:16 + pages * 256]
     load = b"\xef\x22\x22\xaf"                                  # LOAD ""CODE
     scrload = b"\xef\x22\x22\xaa"                               # LOAD ""SCREEN$
-    blocks = [(player, "player", 0x8000), (audio, "audio", 0x8400)]
-    prog_lines = [b"\xfd" + _num(32767)]                          # CLEAR 32767
-    if scr is None:
-        prog_lines += [load, load]
-    elif a.scr_first:    # picture visible while loading; the loader's "Bytes:" text overprints its bottom rows
-        prog_lines += [scrload, load, load]
-        blocks = [(scr, "picture", 0x4000)] + blocks
-    else:                # default: picture last, so nothing can overprint it
-        prog_lines += [load, load, scrload]
-        blocks = blocks + [(scr, "picture", 0x4000)]
-    prog_lines.append(b"\xf9\xc0" + _num(32768))                 # RANDOMIZE USR 32768
+    if a.greetings:
+        # ---- postcard build: page 1 = cover (the .scr, or blank) with the music, page 2 = greetings, SPACE flips
+        for v, nm in ((a.greetings_ink, "ink"), (a.greetings_paper, "paper"), (a.greetings_frame, "frame")):
+            if not 0 <= v <= 7: sys.exit(f"--greetings-{nm} must be 0..7")
+        AUD = 0x8800
+        font = load_font(a.greetings_font) if a.greetings_font else None
+        extras, nlines = make_greetings(a.greetings, a.greetings_align, a.greetings_ink, a.greetings_paper,
+                                        a.greetings_frame, a.greetings_bright, font, 0)
+        cover_len = 6912 if scr else 0
+        room = 0x10000 - (AUD + 16) - len(extras) - cover_len
+        pages_fit = room // 256
+        if pages > pages_fit:
+            secs = pages_fit * 256 * 8 / rate
+            if not a.fit_audio:
+                sys.exit(f"the audio is {pages} pages ({dur / 1000:.1f} s) but with the postcard "
+                         f"({len(extras)} B of greetings{' + font' if font else ''}{', 6912 B cover picture' if scr else ''}) "
+                         f"only {pages_fit} pages ({secs:.1f} s) fit.\n"
+                         f"Re-encode with --max-pages {pages_fit} (or a shorter --seconds), or add --fit-audio to cut it here.")
+            pages = pages_fit
+            audio = bytearray(audio[:16 + pages * 256])
+            audio[6] = pages
+            audio[12:16] = struct.pack("<I", int(secs * 1000))
+            audio = bytes(audio)
+            print(f"note: audio cut to {pages} pages = {secs:.1f} s to make room for the postcard", file=sys.stderr)
+        ea = AUD + len(audio)
+        ca = ea + len(extras)
+        extras, nlines = make_greetings(a.greetings, a.greetings_align, a.greetings_ink, a.greetings_paper,
+                                        a.greetings_frame, a.greetings_bright, font, ca if scr else 0)
+        player = bytearray(player_bin("tape_greet"))
+        player[3:5] = struct.pack("<H", ea)                    # `extra` pointer in the player
+        blocks = [(bytes(player), "player", 0x8000), (audio, "audio", AUD), (extras, "postcard", ea)]
+        prog_lines = [b"\xfd" + _num(32767), load, load, load]
+        if scr:
+            blocks.append((scr, "cover", ca)); prog_lines.append(load)
+        prog_lines.append(b"\xf9\xc0" + _num(32768))
+        if a.scr_first: print("note: --scr-first has no meaning with --greetings (the cover is kept in a buffer)", file=sys.stderr)
+        what = f"postcard: {nlines} greeting lines{', own font' if font else ', ROM font'}{', cover picture' if scr else ', blank cover'}"
+    else:
+        player = player_bin("tape_scr" if scr else "tape")
+        blocks = [(player, "player", 0x8000), (audio, "audio", 0x8400)]
+        prog_lines = [b"\xfd" + _num(32767)]                      # CLEAR 32767
+        if scr is None:
+            prog_lines += [load, load]
+        elif a.scr_first:    # picture visible while loading; the loader's "Bytes:" text overprints its bottom rows
+            prog_lines += [scrload, load, load]
+            blocks = [(scr, "picture", 0x4000)] + blocks
+        else:                # default: picture last, so nothing can overprint it
+            prog_lines += [load, load, scrload]
+            blocks = blocks + [(scr, "picture", 0x4000)]
+        prog_lines.append(b"\xf9\xc0" + _num(32768))             # RANDOMIZE USR 32768
+        what = "with screen picture" if scr else "no picture"
     prog = b"".join(_line(10 * (i + 1), l) for i, l in enumerate(prog_lines))
     tap = _header(0, "zxaudio", len(prog), 10, len(prog)) + _block(0xFF, prog)
     for data, name, addr in blocks:
         tap += _header(3, name, len(data), addr, 0x8000) + _block(0xFF, data)
     open(a.output, "wb").write(tap)
-    print(f"{a.output}: {len(tap)} bytes" + (" (with screen picture)" if scr else ""), file=sys.stderr)
+    print(f"{a.output}: {len(tap)} bytes ({what}); audio {pages * 256 * 8 / rate:.1f} s", file=sys.stderr)
 
 
 def cmd_send(a):
@@ -244,6 +351,8 @@ def main():
     e.add_argument("--level", type=float, default=0.8, help="peak level 0..1")
     e.add_argument("--drive", type=float, default=1.5, help="soft-clip drive (0 = off): louder quiet parts")
     e.add_argument("--border", type=int, default=0, help="border colour while playing (0-7)")
+    e.add_argument("--max-pages", type=int, default=0, help="longest stream in 256-byte pages (default 123 = all RAM; "
+                   "use less to leave room for a postcard page, `tap` tells you how many fit)")
     e.set_defaults(fn=cmd_encode)
     p = sp.add_parser("preview"); p.add_argument("input"); p.add_argument("output"); p.set_defaults(fn=cmd_preview)
     t = sp.add_parser("tap"); t.add_argument("input"); t.add_argument("output")
@@ -252,6 +361,17 @@ def main():
     t.add_argument("--scr-first", action="store_true",
                    help="load the picture first (visible while the tape loads; the loader's 'Bytes:' messages "
                         "will then print over its bottom two rows)")
+    t.add_argument("--greetings", metavar="TEXT.txt", help="ASCII text for a second 'postcard' page: SPACE then pushes the cover "
+                   "out with a screen effect and the greetings in (and back again); the music plays on the cover page and "
+                   "restarts each time you come back. Without it SPACE simply restarts the sound")
+    t.add_argument("--greetings-font", metavar="FILE", help="font for the greetings: 8 bytes per glyph (one byte per pixel row, "
+                   "top first), 768 B = chars 32..127, or 1024/2048 B = chars 0..127/0..255. Default: the ROM's BASIC font")
+    t.add_argument("--greetings-align", choices=("center", "left"), default="center")
+    t.add_argument("--greetings-ink", type=int, default=0, help="text colour 0-7 (default 0 black)")
+    t.add_argument("--greetings-paper", type=int, default=7, help="page colour 0-7 (default 7 white)")
+    t.add_argument("--greetings-frame", type=int, default=1, help="colour of the frame around the page 0-7 (default 1 blue)")
+    t.add_argument("--greetings-bright", type=int, default=1, choices=(0, 1), help="bright colours (default 1)")
+    t.add_argument("--fit-audio", action="store_true", help="with --greetings: cut the audio to the room that is left instead of failing")
     t.set_defaults(fn=cmd_tap)
     s = sp.add_parser("send"); s.add_argument("input"); s.add_argument("--out", default="/tmp/zx_rx"); s.set_defaults(fn=cmd_send)
     i = sp.add_parser("info"); i.add_argument("input"); i.set_defaults(fn=cmd_info)
