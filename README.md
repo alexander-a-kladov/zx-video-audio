@@ -238,10 +238,17 @@ return to it. On the cover page `R` restarts the music without flipping, `Q` qui
   leftmost pixel; the ROM font layout), **768 bytes = characters 32..127** (1024 = 0..127 and 2048 = 0..255 are accepted too).
   `mkfont.py font.ttf out.fnt [--size 8 --dx 0 --dy 0 --show "Hello"]` makes one from any TrueType font (pixel fonts such as
   "Press Start 2P" come out perfectly at 8; `demo_font.fnt` is a sample made from DejaVu Sans Mono Bold with `--size 10 --dy -2`).
+* **Cover shown only once (`--cover-once`):** the normal postcard keeps the cover in a 6912-byte buffer so it can come back, which
+  costs sound memory. With `--cover-once` the picture is just loaded into the screen by the tape (like the plain `--scr` builds), shown
+  once at the start with the music, and **never repeated**: the first SPACE pushes it out and the greetings page rises in, and from then on
+  **SPACE (or R) plays the sound on the greetings page** (silent until you press it; a SPACE while it plays restarts it; Q quits). The
+  greetings page stays on screen while the sound plays. Nothing is stored for the cover, so the audio keeps its full length:
+  e.g. 14.8 s instead of 11.4 s at 16.5 kHz with a picture. Works with or without `--scr` (without it the first page is blank).
+  `python3 zxaudio.py tap song.zxa card.tap --scr cover.scr --greetings greetings.txt --cover-once` (see `demo_postcard_once.tap`).
 * **Colours:** `--greetings-ink/-paper/-frame` 0-7 (default black on white with a blue frame), `--greetings-bright 0|1`.
 * **Memory:** the cover is kept in a 6912-byte buffer (the player copies it to the screen at start and for every return), the
   greetings take about 200 bytes (plus 768 with an own font) and the player grows to 940 bytes, so the audio loses about 7.5 KB:
-  roughly 11 s at 16.5 kHz instead of 15 s. `tap` says exactly how much fits; `--fit-audio` cuts the audio to fit, or re-encode
+  roughly 11 s at 16.5 kHz instead of 15 s (use `--cover-once` to avoid that). `tap` says exactly how much fits; `--fit-audio` cuts the audio to fit, or re-encode
   with `encode --max-pages N` / a shorter `--seconds`.
 * The same screen effect is used in both directions; the colours move with the page in whole character rows, so there is no
   colour clash while it slides.
