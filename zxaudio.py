@@ -157,20 +157,26 @@ _PLAYERS = {
         "ICAgICAgIHF1aXQgdG8gQkFTSUMA"
     ),
     "tape_greet": (
-        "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"
+        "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"
     ),
 }
 
@@ -221,7 +227,8 @@ def load_font(path):
 GREET_COLS, GREET_ROWS = 28, 20          # text area of the postcard: cells 2..29 x rows 2..21 (the frame is the outer ring)
 
 
-def make_greetings(path, align, ink, paper, frame, bright, font, cover_addr, once=False, pic_on_screen=False):
+def make_greetings(path, align, ink, paper, frame, bright, font, cover_addr, once=False, pic_on_screen=False,
+                   hint="", hint_ink=7, hint_paper=2, effect="slide", ecolor=5):
     import textwrap
     try:
         raw = open(path, "rb").read()
@@ -243,10 +250,16 @@ def make_greetings(path, align, ink, paper, frame, bright, font, cover_addr, onc
     body = "".join(pad(t) for t in lines).encode("ascii")
     x0 = 2 + (GREET_COLS - w) // 2
     y0 = 2 + (GREET_ROWS - len(lines)) // 2
-    flags = (1 if font else 0) | (2 if cover_addr else 0) | (4 if once else 0) | (8 if pic_on_screen else 0)
-    head = struct.pack("<BBBBBBBBBBHxxxx", flags, ink, paper, frame, bright, x0, y0, w, len(lines), 0, cover_addr)
+    hint = "".join(ch for ch in hint if 32 <= ord(ch) < 127)
+    if len(hint) > 32: sys.exit(f"the hint is {len(hint)} characters, the screen is 32 wide")
+    hx0 = (32 - len(hint)) // 2
+    hattr = 0x80 | 0x40 | (hint_paper << 3) | hint_ink                # FLASH + BRIGHT
+    flags = ((1 if font else 0) | (2 if cover_addr else 0) | (4 if once else 0) | (8 if pic_on_screen else 0) |
+             (16 if effect == "wave" else 0))
+    head = struct.pack("<BBBBBBBBBBHBBBB", flags, ink, paper, frame, bright, x0, y0, w, len(lines), len(hint), cover_addr,
+                       hattr, hx0, 0x40 | (ecolor << 3) | ecolor, (ecolor << 3) | ecolor)
     assert len(head) == 16
-    return head + (font or b"") + body, len(lines)
+    return head + (font or b"") + hint.encode("ascii") + body, len(lines)
 
 
 def cmd_tap(a):
@@ -262,13 +275,16 @@ def cmd_tap(a):
         sys.exit("--cover-once only makes sense together with --greetings")
     if a.greetings:
         # ---- postcard build: page 1 = cover (the .scr, or blank) with the music, page 2 = greetings, SPACE flips
-        for v, nm in ((a.greetings_ink, "ink"), (a.greetings_paper, "paper"), (a.greetings_frame, "frame")):
-            if not 0 <= v <= 7: sys.exit(f"--greetings-{nm} must be 0..7")
+        for v, nm in ((a.greetings_ink, "ink"), (a.greetings_paper, "paper"), (a.greetings_frame, "frame"),
+                      (a.hint_ink, "hint-ink"), (a.hint_paper, "hint-paper"), (a.effect_colour, "effect-colour")):
+            if not 0 <= v <= 7: sys.exit(f"--{nm if nm.startswith(('hint','effect')) else 'greetings-' + nm} must be 0..7")
+        hint = "" if a.no_hint else "".join(ch if 32 <= ord(ch) < 127 else "?" for ch in a.hint)   # like all other text: non-ASCII -> ?
+        hkw = dict(hint=hint, hint_ink=a.hint_ink, hint_paper=a.hint_paper, effect=a.effect, ecolor=a.effect_colour)
         AUD = 0x8800
         font = load_font(a.greetings_font) if a.greetings_font else None
         once = a.cover_once
         extras, nlines = make_greetings(a.greetings, a.greetings_align, a.greetings_ink, a.greetings_paper,
-                                        a.greetings_frame, a.greetings_bright, font, 0, once, bool(once and scr))
+                                        a.greetings_frame, a.greetings_bright, font, 0, once, bool(once and scr), **hkw)
         cover_len = 6912 if (scr and not once) else 0       # "cover once": the picture goes straight into the screen
 
         room = 0x10000 - (AUD + 16) - len(extras) - cover_len
@@ -291,7 +307,7 @@ def cmd_tap(a):
         ca = ea + len(extras)
         extras, nlines = make_greetings(a.greetings, a.greetings_align, a.greetings_ink, a.greetings_paper,
                                         a.greetings_frame, a.greetings_bright, font, ca if (scr and not once) else 0,
-                                        once, bool(once and scr))
+                                        once, bool(once and scr), **hkw)
         player = bytearray(player_bin("tape_greet"))
         player[3:5] = struct.pack("<H", ea)                    # `extra` pointer in the player
         blocks = [(bytes(player), "player", 0x8000), (audio, "audio", AUD), (extras, "postcard", ea)]
@@ -303,7 +319,8 @@ def cmd_tap(a):
         prog_lines.append(b"\xf9\xc0" + _num(32768))
         if a.scr_first: print("note: --scr-first has no meaning with --greetings", file=sys.stderr)
         what = (f"postcard: {nlines} greeting lines{', own font' if font else ', ROM font'}"
-                f"{', cover picture shown once (no memory used)' if scr and once else ', cover picture in a buffer' if scr else ', blank cover'}")
+                f"{', cover picture shown once (no memory used)' if scr and once else ', cover picture in a buffer' if scr else ', blank cover'}"
+                f", {a.effect} effect{', hint \"' + hint + '\"' if hint else ', no hint'}")
     else:
         player = player_bin("tape_scr" if scr else "tape")
         blocks = [(player, "player", 0x8000), (audio, "audio", 0x8400)]
@@ -380,6 +397,17 @@ def main():
     t.add_argument("--greetings-paper", type=int, default=7, help="page colour 0-7 (default 7 white)")
     t.add_argument("--greetings-frame", type=int, default=1, help="colour of the frame around the page 0-7 (default 1 blue)")
     t.add_argument("--greetings-bright", type=int, default=1, choices=(0, 1), help="bright colours (default 1)")
+    t.add_argument("--effect", choices=("slide", "wave"), default="slide",
+                   help="how the page changes: slide = the page is pushed up and out one character row at a time (default), "
+                        "wave = only the colours move: a crest runs from right to left (a little wavy), blanks the old page, the new "
+                        "page is put under the blank screen, and a second crest from right to left reveals it")
+    t.add_argument("--effect-colour", type=int, default=5, metavar="0-7",
+                   help="colour of the wave effect's crest (bright) and of the blank page it leaves (default 5 cyan)")
+    t.add_argument("--hint", default="PRESS SPACE TO READ MESSAGE",
+                   help="with --greetings: flashing message drawn on the bottom row of the cover page once the music has played "
+                        "for the first time (default 'PRESS SPACE TO READ MESSAGE', up to 32 characters)")
+    t.add_argument("--no-hint", action="store_true", help="do not show the hint")
+    t.add_argument("--hint-ink", type=int, default=7, metavar="0-7"); t.add_argument("--hint-paper", type=int, default=2, metavar="0-7")
     t.add_argument("--cover-once", action="store_true", help="with --greetings: show the cover picture only once, at the start "
                    "(it is loaded straight into the screen, so it takes no memory from the sound), SPACE pushes it out for the "
                    "greetings page, and there SPACE plays the sound; the cover does not come back")

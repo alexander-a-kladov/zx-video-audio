@@ -245,6 +245,18 @@ return to it. On the cover page `R` restarts the music without flipping, `Q` qui
   greetings page stays on screen while the sound plays. Nothing is stored for the cover, so the audio keeps its full length:
   e.g. 14.8 s instead of 11.4 s at 16.5 kHz with a picture. Works with or without `--scr` (without it the first page is blank).
   `python3 zxaudio.py tap song.zxa card.tap --scr cover.scr --greetings greetings.txt --cover-once` (see `demo_postcard_once.tap`).
+* **Page-change effect (`--effect slide|wave`):**
+  * `slide` (default): the page is pushed up and out one character row at a time while the other rises into it.
+  * `wave`: **only the colours move**. A bright crest runs across the screen from the **right edge to the left edge** (each row a little
+    later or earlier than its neighbours, so the front ripples), leaving the old page blanked out in the wave colour; with nothing to see,
+    the new page's bitmap is put in; then a second crest runs right to left and reveals the new page's colours. It takes about 1.5 s and the
+    old picture never moves. `--effect-colour 0-7` sets the crest/blank colour (default 5, cyan).
+  Both work in both directions, with or without `--cover-once`; during an effect the music is silent (the beeper needs the CPU).
+* **Flashing hint on the cover:** once the music has played on the cover page (to its end, or stopped by a key) a message is drawn on the
+  bottom row of the cover, **flashing** (the hardware FLASH attribute, no CPU needed): by default `PRESS SPACE TO READ MESSAGE`, white on red.
+  It is drawn once, with the same font as the greetings, centred. `--hint "TEXT"` (up to 32 characters), `--hint-ink`, `--hint-paper`, or
+  `--no-hint`. If you press SPACE before the music has finished, there is no hint (you found the page already); in the two-page postcard the
+  cover that comes back from its buffer has no hint and it is not drawn a second time.
 * **Colours:** `--greetings-ink/-paper/-frame` 0-7 (default black on white with a blue frame), `--greetings-bright 0|1`.
 * **Memory:** the cover is kept in a 6912-byte buffer (the player copies it to the screen at start and for every return), the
   greetings take about 200 bytes (plus 768 with an own font) and the player grows to 940 bytes, so the audio loses about 7.5 KB:
@@ -255,5 +267,5 @@ return to it. On the cover page `R` restarts the music without flipping, `Q` qui
 * Checked in the emulator (`postcardtest.py card.tap`): all 24 intermediate screens of both transitions equal an independent model
   (a tall image of the two pages with a window sliding over it, pixels and attributes), the greetings page and the restored cover are
   exact, the music is silent while on page 2 and the second playback is the whole audio from bit 0, Q quits. Not checked: how the
-  effect looks and feels on a real screen (each step takes about two frames), and the font through the real ROM: the emulator has
+  effect looks and feels on a real screen (each push step takes about two frames), and the font through the real ROM: the emulator has
   no ROM, so the BASIC-font path was tested with a stand-in font placed where `CHARS` points.
